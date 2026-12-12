@@ -1,0 +1,56 @@
+name: Test and publish
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Install browser automation API for isolated authentication tests
+        run: python -m pip install playwright
+      - name: Test client contracts
+        run: python -B skills/buct-pan/scripts/test_pan.py
+      - name: Test packaging and site generation
+        run: python -B scripts/test_release.py
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Build verified release files
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python -B scripts/build_release.py --tag "$RELEASE_TAG"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            gh release create "$RELEASE_TAG" dist/buct-pan.zip dist/SHA256SUMS.txt dist/release.json --verify-tag --prerelease --title "学校网盘 Skill $RELEASE_TAG" --notes-file dist/release-notes.md
+          else
+            gh release create "$RELEASE_TAG" dist/buct-pan.zip dist/SHA256SUMS.txt dist/release.json --verify-tag --latest --title "学校网盘 Skill $RELEASE_TAG" --notes-file dist/release-notes.md
+          fi

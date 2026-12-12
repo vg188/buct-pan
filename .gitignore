@@ -1,0 +1,11 @@
+/dist/
+/output/
+/buct-pan.zip
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+session.dpapi
+session.json
+browser-profile/

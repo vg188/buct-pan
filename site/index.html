@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="北化云盘 Agent Skill：让 agent 查找学校网盘资料、上传下载文件，使用约 2T 的群组共享空间。浏览器认证，GitHub 持续更新。">
+  <title>北化云盘 Skill · 让 agent 用上学校网盘</title>
+  <link rel="canonical" href="https://h.yourba.top/buct-pan/">
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到正文</a>
+  <header class="site-header wrap">
+    <a class="brand" href="./" aria-label="北化云盘 Skill 首页">北化云盘 <span>Skill</span></a>
+    <nav aria-label="主导航">
+      <a href="#groups">群组空间</a>
+      <a href="#install">安装</a>
+      <a href="https://github.com/vg188/buct-pan" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow">给学校网盘的 Agent Skill</p>
+        <h1 id="hero-title">让你的 agent<br>用上学校网盘。</h1>
+        <p class="lead">一句话查找资料、传输文件，<br class="desktop-break">也能管理约 2T 的群组共享空间。</p>
+        <div class="actions">
+          <a class="button primary" href="#install">开始安装 <span aria-hidden="true">↗</span></a>
+          <a class="text-link" href="#groups">看看群组怎么用 <span aria-hidden="true">↓</span></a>
+        </div>
+      </div>
+      <figure class="hero-preview">
+        <img src="assets/cli-preview.png" alt="pan.py 实际帮助输出节选，包含认证、群组、列目录、分块上传和空间选择参数。" width="1280" height="960" fetchpriority="high">
+        <figcaption>来自客户端的实际 <code>--help</code> 输出节选</figcaption>
+      </figure>
+    </section>
+
+    <section class="capabilities wrap section" aria-labelledby="capabilities-title">
+      <div class="section-heading">
+        <h2 id="capabilities-title">从找资料，到管理文件。</h2>
+        <p>对 agent 说清目标文件、目录和空间，剩下的交给 skill。</p>
+      </div>
+      <dl class="feature-grid">
+        <div><dt>查找与定位</dt><dd>列目录、搜索文件；索引没有结果时，可在指定目录查找。</dd></div>
+        <div><dt>上传与下载</dt><dd>分块上传大文件，流式下载；默认保护同名文件。</dd></div>
+        <div><dt>目录与版本</dt><dd>新建目录、移动、复制，查看历史版本与回收站。</dd></div>
+        <div><dt>分享与恢复</dt><dd>按要求生成或撤销分享，从回收站恢复指定文件。</dd></div>
+      </dl>
+    </section>
+
+    <section id="groups" class="group-section section" aria-labelledby="groups-title">
+      <div class="wrap group-layout">
+        <div class="group-copy">
+          <h2 id="groups-title">把群组空间也用起来。</h2>
+          <p class="quota">约 <strong>2T</strong><span>群组共享配额</span></p>
+          <p>先查已加入的群组，再选择完整名称或 ID。群组文件同样可以上传、下载、分享和管理版本。</p>
+          <p class="note">容量由群组成员共用。实际配额和剩余空间以 <code>space</code> 查询为准；文件操作受当前账号权限限制。</p>
+          <blockquote>用 $buct-pan 把这份实验数据上传到“项目资料”群组的 /共享资料 目录，并检查剩余容量。</blockquote>
+        </div>
+        <div class="group-example">
+          <h3>选对群组，然后操作文件</h3>
+          <pre tabindex="0" aria-label="群组文件操作命令"><code>python -B scripts/pan.py groups --all
+
+python -B scripts/pan.py --group '项目资料' space
+python -B scripts/pan.py --group '项目资料' ls / --all
+
+python -B scripts/pan.py --group '项目资料' upload './实验数据.zip' '/共享资料/实验数据.zip' --parents
+
+python -B scripts/pan.py --group '项目资料' download '/共享资料/实验数据.zip' --output './实验数据.zip'</code></pre>
+          <p class="note">在 skill 目录执行，将示例群组名称与文件路径换成自己的。</p>
+          <a class="text-link" href="https://github.com/vg188/buct-pan/blob/main/skills/buct-pan/SKILL.md#群组文件与约-2t-空间" target="_blank" rel="noopener noreferrer">查看完整群组用法 <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>
+    </section>
+
+    <section class="authentication wrap section" aria-labelledby="auth-title">
+      <div class="section-heading">
+        <h2 id="auth-title">登录，在你自己的浏览器完成。</h2>
+        <p>账号、密码和 token 都不用发到聊天里。</p>
+      </div>
+      <ol class="auth-steps">
+        <li><span class="step-number" aria-hidden="true">1</span><div><h3>Agent 打开认证窗口</h3><p>首次使用或会话过期时，自动打开本机 Edge / Chrome。</p></div></li>
+        <li><span class="step-number" aria-hidden="true">2</span><div><h3>你完成学校认证</h3><p>在学校统一身份认证页面登录，随后回到网盘。</p></div></li>
+        <li><span class="step-number" aria-hidden="true">3</span><div><h3>读取会话，继续任务</h3><p>Agent 读取并验证网盘 token，Windows 缓存由当前用户加密。</p></div></li>
+      </ol>
+      <p class="note">网盘接口需要校园网或学校 VPN。此介绍页只提供安装信息，不连接你的网盘或收集认证凭据。</p>
+    </section>
+
+    <section id="install" class="install-section wrap section" aria-labelledby="install-title" data-mirror-version="__VERSION__">
+      <div class="section-heading">
+        <h2 id="install-title">把 skill 交给 Codex。</h2>
+        <p>复制这段话，发给 Codex 安装，然后用 <code>$buct-pan</code> 开始任务。</p>
+      </div>
+      <div class="install-layout">
+        <div class="prompt-box">
+          <div class="prompt-heading"><h3>安装提示</h3><button id="copy-prompt" class="button secondary" type="button" hidden>复制安装提示</button></div>
+          <pre tabindex="0" aria-label="可复制的 Codex 安装提示"><code id="install-prompt">请从 GitHub 仓库 vg188/buct-pan 的 v__VERSION__ 标签安装 skills/buct-pan 这个 skill，并告诉我如何调用 $buct-pan。</code></pre>
+          <p id="copy-status" class="copy-status note" role="status" aria-live="polite"></p>
+          <p class="note">需要 Python 3.11+、Python Playwright 和本机 Edge / Chrome。首次认证会打开可见浏览器窗口。</p>
+          <p class="note">手动安装：解压 ZIP，把 <code>buct-pan</code> 文件夹放入你的 skill 目录；本机 Windows 默认目录为 <code>%USERPROFILE%\.codex\skills</code>。自定义配置使用 <code>$CODEX_HOME/skills</code>。</p>
+          <a class="text-link" href="https://github.com/vg188/buct-pan#安装" target="_blank" rel="noopener noreferrer">安装依赖与详细说明 <span aria-hidden="true">↗</span></a>
+        </div>
+        <aside class="release-box" aria-label="下载与版本">
+          <h3>持续发布，随时更新。</h3>
+          <p>GitHub 是发布和更新的来源，每个版本都提供 ZIP 和 SHA-256 校验文件。</p>
+          <a id="download-latest" class="button primary" href="https://github.com/vg188/buct-pan/releases/latest/download/buct-pan.zip">下载 GitHub 最新发布 <span aria-hidden="true">↗</span></a>
+          <p id="latest-status" class="note" role="status" aria-live="polite">最新版本以 GitHub 发布页为准。</p>
+          <a class="mirror-link" href="downloads/buct-pan.zip" download>下载本站镜像 v__VERSION__ · __PACKAGE_SIZE__</a>
+          <details class="checksum"><summary>核对镜像文件</summary><p class="note">SHA-256</p><code>__SHA256__</code><a href="downloads/SHA256SUMS.txt">下载校验文件</a></details>
+        </aside>
+      </div>
+    </section>
+
+    <section class="faq wrap section" aria-labelledby="faq-title">
+      <h2 id="faq-title">使用前，了解这几件事。</h2>
+      <details><summary>这是学校官方产品吗？</summary><p>这是个人维护的 agent skill，适配北京化工大学北化云盘。学校提供网盘服务，本仓库提供客户端与使用说明。</p></details>
+      <details><summary>约 2T 是个人空间容量吗？</summary><p>约 2T 是本部署已加入群组的共享配额，成员共同使用。个人空间另有配额；群组剩余空间要通过目标群组的 <code>space</code> 查询。</p></details>
+      <details><summary>哪些功能已经实测？</summary><p>浏览器认证、会话读取和个人 / 群组读取接口已在真实账号上检查。上传、删除、分享等客户端行为使用隔离协议测试，未为测试修改真实网盘文件。<a href="https://github.com/vg188/buct-pan/blob/main/skills/buct-pan/references/live-check.md" target="_blank" rel="noopener noreferrer">查看验证记录</a>。</p></details>
+      <details><summary>需要将 token 配置到介绍页吗？</summary><p>不需要。认证只在本机学校页面进行，agent 从网盘同源页面读取会话。token 不随发布包分发，也不需要复制到聊天里。</p></details>
+    </section>
+  </main>
+
+  <footer class="site-footer wrap">
+    <p>北化云盘 Skill <span>个人维护 · 服务由学校提供</span></p>
+    <a href="../">返回产品导航 <span aria-hidden="true">↗</span></a>
+  </footer>
+</body>
+</html>
