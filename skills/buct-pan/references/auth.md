@@ -21,6 +21,12 @@ token 缺失只是脚本尚未绑定会话；若浏览器里已有有效网盘�
 
 浏览器 profile 自身包含网站会话，同样不能复制进项目或打包成 skill。`auth --clear-cache` 只删客户端缓存，既不注销服务器 token，也不删除浏览器会话。用户要求真正登出时使用网盘页面的退出功能；服务端 `/auth/sign_out` 本次未验证。
 
+## 匿名分享凭据
+
+`share-meta/share-ls/share-download/share-zip/share-preview` 不读取 SessionCache，也不触发学校账号登录。它们先按需要 POST 验证提取码，再 **GET** `/s/{sid}/access_token` 获取仅用于对应分享的凭据，保留在内存；下载里的 token 是分享 token。不要写回 localStorage.user 或账号缓存。
+
+`share-transfer` 需要目标账号：分享凭据放 `share_access_token`，账号 token 由常规客户端放 query `token`。两者不能互换。提取码从标准输入读取，输出中的提取码和 token 均隐藏。匿名 401/403 应核对分享有效期/提取码，不触发学校账号重新认证。
+
 ## 环境检查和连接
 
 脚本的 API 部分只用 Python 标准库；浏览器认证按需使用 Python Playwright。先检查 `python -c "import playwright"`；缺失时可安装 `python -m pip install playwright`。有本机 Edge/Chrome 无需另下载 Chromium。`BUCT_PAN_BROWSER_PATH` 可指定非默认浏览器可执行文件。

@@ -6,11 +6,14 @@ from __future__ import annotations
 import argparse
 import ctypes
 import hashlib
+import http.client
 import json
+import math
 import os
 from pathlib import Path
 import shutil
 import socket
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -22,6 +25,8 @@ from urllib import error, parse, request
 ORIGIN = "https://pan.buct.edu.cn"
 BASE = ORIGIN + "/v1"
 DEFAULT_CDP = "http://127.0.0.1:9333"
+MULTIPART_LIMIT = 50 * 1024 * 1024
+CHUNK_SIZE = 10 * 1024 * 1024
 
 
 class PanError(Exception):
@@ -198,20 +203,56 @@ class SameOriginRedirect(request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class MultipartBody:
+    """Re-open the source for each authorized HTTP attempt; never buffer the whole file."""
+
+    def __init__(self, source, filename, size):
+        if not filename or any(c in filename for c in "\r\n\x00"):
+            raise PanError("上传目标需要有效的最终文件名。")
+        self.source, self.size = source, size
+        boundary = "CodexPan" + secrets.token_hex(16)
+        escaped = filename.replace("\\", "\\\\").replace('"', '\\"')
+        self.prefix = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
+                       f'filename="{escaped}"\r\nContent-Type: application/octet-stream\r\n\r\n').encode("utf-8")
+        self.suffix = f"\r\n--{boundary}--\r\n".encode("ascii")
+        self.content_type = "multipart/form-data; boundary=" + boundary
+        self.content_length = len(self.prefix) + size + len(self.suffix)
+        self.digest, self.sent_bytes = hashlib.md5(), 0
+
+    def __iter__(self):
+        self.digest, self.sent_bytes = hashlib.md5(), 0
+        yield self.prefix
+        with self.source.open("rb") as stream:
+            remaining = self.size
+            while remaining:
+                block = stream.read(min(1024 * 1024, remaining))
+                if not block:
+                    raise PanError("上传期间源文件变短；请求结果需要核对。")
+                self.digest.update(block)
+                self.sent_bytes += len(block)
+                remaining -= len(block)
+                yield block
+        yield self.suffix
+
+
 class Pan:
-    def __init__(self, session, root_id=None, *, refresh=None, opener=None, timeout=60):
+    def __init__(self, session, root_id=None, *, refresh=None, opener=None, timeout=60, transfer_timeout=300):
         self.session = session
         self.root_id = session.root_id if root_id is None else root_id
         identifier(self.root_id)
         self.refresh = refresh
         self.request_secrets = {session.token}
         self.opener = opener or request.build_opener(SameOriginRedirect())
-        self.timeout = timeout
+        if any(not math.isfinite(v) or v <= 0 for v in (timeout, transfer_timeout)):
+            raise PanError("接口和传输超时必须是有限的正秒数。")
+        self.timeout, self.transfer_timeout = timeout, transfer_timeout
 
     def _url(self, path, params=()):
         values = list(params.items()) if isinstance(params, dict) else list(params)
         self.request_secrets.add(self.session.token)
-        self.request_secrets.update(str(v) for k, v in values if k in {"password", "new_password"} and v)
+        self.request_secrets.update(str(v) for k, v in values if k in {
+            "password", "new_password", "share_access_token", "access_token",
+        } and v)
         values = [(k, "true" if v is True else "false" if v is False else v)
                   for k, v in values if v is not None and k not in {"token", "locale"}]
         values += [("token", self.session.token), ("locale", "zh_CN")]
@@ -231,19 +272,35 @@ class Pan:
         raise PanError(redact(str(message or f"网盘返回 HTTP {status}。"), self.request_secrets),
                        status=status, code=code)
 
-    def _open(self, method, path, params=(), data=None):
+    def _open(self, method, path, params=(), data=None, *, timeout=None):
+        if timeout is None:
+            transfer = path in {"/chunked_upload", "/fileops/commit_chunked_upload"} or (
+                method == "POST" and "/files/" in path and isinstance(data, MultipartBody))
+            timeout = self.transfer_timeout if transfer else self.timeout
         for attempt in range(2):
             try:
-                headers = {"Accept": "application/json"}
-                if data is not None:
+                headers = {"Accept": "application/json, text/plain, */*"}
+                payload = data
+                if isinstance(data, MultipartBody):
+                    headers.update({"Content-Type": data.content_type, "Content-Length": str(data.content_length)})
+                elif isinstance(data, (dict, list)):
+                    headers["Content-Type"] = "application/json;charset=UTF-8"
+                    payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                elif data is not None:
                     headers["Content-Type"] = "application/octet-stream"
-                req = request.Request(self._url(path, params), data=data, method=method, headers=headers)
+                req = request.Request(self._url(path, params), data=payload, method=method, headers=headers)
+                started = time.monotonic()
                 try:
-                    return self.opener.open(req, timeout=self.timeout)
+                    return self.opener.open(req, timeout=timeout)
                 except error.HTTPError as exc:
-                    self._api_error(exc.code, exc.read(65536))
-                except (error.URLError, TimeoutError, socket.timeout, ConnectionError, OSError):
-                    raise PanError("网盘连接失败或超时；检查校园网/VPN和证书。请求结果不确定时不要重复写入。") from None
+                    try:
+                        body = exc.read(65536)
+                    finally:
+                        exc.close()
+                    self._api_error(exc.code, body)
+                except (error.URLError, TimeoutError, socket.timeout, ConnectionError, OSError, http.client.HTTPException):
+                    raise PanError("网盘连接失败或超时；检查校园网/VPN和证书。请求结果不确定时不要重复写入。",
+                                   details={"timeout_seconds": timeout, "elapsed_seconds": round(time.monotonic() - started, 3)}) from None
             except AuthRequired:
                 if attempt or self.refresh is None:
                     raise
@@ -256,8 +313,11 @@ class Pan:
     def api(self, method, path, params=(), data=None):
         # A few deployments return business errors inside an HTTP 200 response.
         for attempt in range(2):
-            with self._open(method, path, params, data) as response:
-                body = response.read()
+            try:
+                with self._open(method, path, params, data) as response:
+                    body = response.read()
+            except (OSError, http.client.HTTPException):
+                raise PanError("接口响应读取中断；写入结果需要先核对，不能自动重放。") from None
             try:
                 value = json.loads(body or b"null")
             except (ValueError, UnicodeError):
@@ -279,8 +339,8 @@ class Pan:
     def root_url(self, suffix=""):
         return "/roots/" + identifier(self.root_id) + suffix
 
-    def space(self):
-        return self.api("GET", self.root_url())
+    def space(self, *, real_time=False):
+        return self.api("GET", self.root_url("/real_time" if real_time else ""))
 
     def ls(self, path="/", offset=0, limit=100):
         return self.api("POST", "/fileops/list_folder_by_page", {
@@ -333,13 +393,42 @@ class Pan:
             })
         identifier(matches[0].get("root_id"))
         self.root_id = matches[0]["root_id"]
+        self.selected_group = matches[0]
         return matches[0]
 
-    def search(self, query, path="/", offset=0, limit=100):
-        return self.api("GET", "/search/files", {
+    def search(self, query, path="/", offset=0, limit=100, *, full_text=False):
+        return self.api("GET", "/search/full_text_files" if full_text else "/search/files", {
             "query": query, "root_id": self.root_id, "path": remote_path(path),
             "offset": offset, "limit": limit,
         })
+
+    def list_files(self, path="/", offset=0, limit=100, *, file_type=None, suffixes=(), tag=None,
+                   created_by=None, published=None, time_unit=None, time_value=None):
+        params = [("root_id", self.root_id), ("path", remote_path(path)), ("offset", offset), ("limit", limit),
+                  ("file_type", file_type), ("tag", tag), ("created_by", created_by),
+                  ("publish_state", published), ("time_unit", time_unit.lower() if time_unit else None), ("time_value", time_value)]
+        params += [("suffixes", suffix) for suffix in suffixes]
+        return self.api("POST", "/fileops/list_files", params)
+
+    def meta_id(self, meta_id):
+        return self.api("GET", self.root_url("/files/" + identifier(meta_id) + "/meta"))
+
+    def permissions(self, path="/"):
+        path = remote_path(path).rstrip("/") or "/"
+        tree = self.api("POST", "/fileops/list_permissions", {"root_id": self.root_id})
+        pending = deque([tree])
+        while pending:
+            entry = pending.popleft()
+            if not isinstance(entry, dict):
+                continue
+            current = "/" + str(entry.get("path") or "").strip("/")
+            if current == path:
+                return entry
+            pending.extend(entry.get("contents") or [])
+        meta = self.meta(path)
+        if not meta.get("is_dir"):
+            raise PanError("权限树只包含目录；使用 meta 查询文件当前账号的操作权限。")
+        raise PanError("权限树中没有目标目录；核对路径和当前空间。")
 
     def find(self, query, path="/", *, max_folders=200, max_results=1000):
         if max_folders < 1 or max_results < 1:
@@ -375,7 +464,7 @@ class Pan:
         temporary = Path(name)
         digest, received = hashlib.md5(), 0
         try:
-            with os.fdopen(descriptor, "wb") as stream, self._open("GET", route, params) as response:
+            with os.fdopen(descriptor, "wb") as stream, self._open("GET", route, params, timeout=self.transfer_timeout) as response:
                 expected = response.headers.get("Content-Length")
                 while True:
                     block = response.read(1024 * 1024)
@@ -400,22 +489,84 @@ class Pan:
             temporary.unlink(missing_ok=True)
         return {"output": str(destination), "bytes": received, "md5": digest.hexdigest()}
 
-    def upload(self, local, path, *, overwrite=False, parents=False, chunk_size=10 * 1024 * 1024,
-               upload_id=None, offset=0):
+    def _verify_upload(self, committed, path, size, md5):
+        if not isinstance(committed, dict):
+            raise PanError("服务器没有返回已提交文件的元数据；先核对目标文件。",
+                           details={"phase": "committed", "path": path, "result_uncertain": True})
+        if committed.get("md5") and committed["md5"].lower() != md5:
+            raise PanError("提交已返回，但文件 MD5 与本地内容不一致；检查已提交文件，勿自动覆盖重传。",
+                           details={"phase": "committed", "path": path, "meta_id": committed.get("id")})
+        if isinstance(committed.get("size"), dict) and committed["size"].get("bytes") != size:
+            raise PanError("提交已返回，但文件大小与本地源不一致；检查已提交文件。",
+                           details={"phase": "committed", "path": path, "meta_id": committed.get("id")})
+        return committed
+
+    def _reconcile_upload(self, path, size, md5, previous):
+        try:
+            current = self.meta(path)
+        except PanError:
+            return None
+        actual_size = current.get("size") if isinstance(current, dict) else None
+        actual_md5 = current.get("md5") if isinstance(current, dict) else None
+        if (isinstance(actual_size, dict) and actual_size.get("bytes") == size
+            and isinstance(actual_md5, str) and actual_md5.lower() == md5
+            and (previous is None or current.get("version") != previous.get("version"))):
+            return {**current, "upload_reconciled": True}
+        return None
+
+    def _upload_multipart(self, source, path, before, previous, *, overwrite, parents):
+        parent, filename = path.rsplit("/", 1)
+        body = MultipartBody(source, filename, before.st_size)
+        try:
+            committed = self.api("POST", self.root_url("/files/p/" + parse.quote(parent or "/", safe="")), {
+                "modified_at_millis": before.st_mtime_ns // 1_000_000,
+                "parents": parents, "overwrite": True if overwrite else None,
+            }, body)
+        except PanError as exc:
+            exc.details = {**(exc.details or {}), "phase": "multipart", "path": path,
+                           "source_bytes": before.st_size, "sent_source_bytes": body.sent_bytes,
+                           "result_uncertain": exc.status is None or exc.status >= 500}
+            after = source.stat()
+            unchanged = (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns)
+            committed = (self._reconcile_upload(path, before.st_size, body.digest.hexdigest(), previous)
+                         if exc.details["result_uncertain"] and unchanged and body.sent_bytes == before.st_size else None)
+            if committed is None:
+                raise
+        after = source.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise PanError("上传期间源文件发生变化；服务器可能已经提交，先检查目标文件。",
+                           details={"phase": "multipart", "path": path, "result_uncertain": True})
+        return self._verify_upload(committed, path, before.st_size, body.digest.hexdigest())
+
+    def upload(self, local, path, *, overwrite=False, parents=False, chunk_size=CHUNK_SIZE,
+               upload_id=None, offset=0, mode="auto"):
         source, path = Path(local).expanduser().absolute(), remote_path(path, allow_root=False)
         if not source.is_file():
             raise PanError("上传源必须是一个本地普通文件。")
         before = source.stat()
-        if chunk_size < 1 or offset < 0 or offset > before.st_size or (offset and not upload_id):
+        if not isinstance(chunk_size, int) or chunk_size < 1 or offset < 0 or offset > before.st_size or (offset and not upload_id):
             raise PanError("块大小/续传偏移非法；非零 offset 必须同时给出已确认的 upload_id。")
-        if not overwrite:
-            try:
-                self.meta(path)
-            except PanError as exc:
-                if exc.status != 404:
-                    raise
-            else:
+        if mode not in {"auto", "multipart", "chunked"} or (mode == "multipart" and (upload_id or offset)):
+            raise PanError("上传模式非法；multipart 不能用于分块会话续传。")
+        if not path.rsplit("/", 1)[1]:
+            raise PanError("上传目标必须包含最终文件名。")
+        if upload_id:
+            identifier(upload_id)
+        if mode == "auto":
+            mode = "chunked" if upload_id or before.st_size > MULTIPART_LIMIT else "multipart"
+        try:
+            previous = self.meta(path)
+        except PanError as exc:
+            if exc.status != 404:
+                raise
+            previous = None
+        if previous is not None:
+            if previous.get("is_dir"):
+                raise PanError("上传目标是目录；请提供包含最终文件名的目标路径。")
+            if not overwrite:
                 raise PanError("网盘目标已存在；明确需要覆盖并生成新版本时使用 --overwrite。")
+        if mode == "multipart":
+            return self._upload_multipart(source, path, before, previous, overwrite=overwrite, parents=parents)
         digest = hashlib.md5()
         phase = "chunk"
         try:
@@ -454,18 +605,16 @@ class Pan:
             })
         except PanError as exc:
             exc.details = {
+                **(exc.details or {}),
                 "phase": phase, "upload_id": upload_id, "confirmed_offset": offset,
                 "path": path, "source_bytes": before.st_size,
                 "result_uncertain": exc.status is None or exc.status >= 500,
             }
-            raise
-        if committed.get("md5") and committed["md5"].lower() != digest.hexdigest():
-            raise PanError("提交已返回，但文件 MD5 与本地内容不一致；检查已提交文件，勿自动覆盖重传。",
-                           details={"phase": "committed", "path": path, "meta_id": committed.get("id")})
-        if isinstance(committed.get("size"), dict) and committed["size"].get("bytes") != before.st_size:
-            raise PanError("提交已返回，但文件大小与本地源不一致；检查已提交文件。",
-                           details={"phase": "committed", "path": path, "meta_id": committed.get("id")})
-        return committed
+            committed = (self._reconcile_upload(path, before.st_size, digest.hexdigest(), previous)
+                         if phase == "commit" and exc.details["result_uncertain"] else None)
+            if committed is None:
+                raise
+        return self._verify_upload(committed, path, before.st_size, digest.hexdigest())
 
     def mkdir(self, path):
         return self.api("POST", "/fileops/create_folder", {
@@ -473,10 +622,63 @@ class Pan:
         })
 
     def move_or_copy(self, operation, source, destination):
+        if operation not in {"move", "copy"}:
+            raise PanError("仅支持 move 或 copy。")
+        self.meta(remote_path(source, allow_root=False))
+        self.ensure_destination_free(destination)
         return self.api("POST", "/fileops/" + operation, {
             "root_id": self.root_id, "path": remote_path(source, allow_root=False),
             "to_path": remote_path(destination, allow_root=False),
         })
+
+    def ensure_destination_free(self, path):
+        remote_path(path, allow_root=False)
+        try:
+            self.meta(path)
+        except PanError as exc:
+            if exc.status != 404:
+                raise
+        else:
+            raise PanError("目标已存在；请明确最终文件名并选择空闲目标。")
+
+    def copy_across(self, source, destination, target_root):
+        identifier(target_root)
+        if target_root == self.root_id:
+            return self.move_or_copy("copy", source, destination)
+        self.meta(remote_path(source, allow_root=False))
+        target = Pan(self.session, target_root, refresh=self.refresh, opener=self.opener,
+                     timeout=self.timeout, transfer_timeout=self.transfer_timeout)
+        target.ensure_destination_free(destination)
+        self.session = target.session
+        self.request_secrets.update(target.request_secrets)
+        result = self.api("POST", "/fileops/copy_across_group", {
+            "root_id": self.root_id, "path": source, "to_root_id": target_root,
+            "to_path": remote_path(destination, allow_root=False),
+        })
+        return result
+
+    def rollback(self, path, version):
+        if not isinstance(version, int) or version <= 0:
+            raise PanError("使用 versions 返回的正整数 version；不能按列表序号恢复。")
+        return self.api("POST", "/fileops/rollback", {
+            "root_id": self.root_id, "path": remote_path(path, allow_root=False), "to_version": version,
+        })
+
+    def set_tags(self, path, tags):
+        if any(not isinstance(tag, str) or not tag.strip() for tag in tags):
+            raise PanError("标签需要非空字符串；清空时明确使用 --clear。")
+        return self.api("POST", "/fileops/set_tags", [("root_id", self.root_id),
+                        ("path", remote_path(path, allow_root=False))] + [("tags", tag) for tag in tags])
+
+    def set_published(self, path, published):
+        return self.api("POST", "/fileops/set_publish_state", {
+            "root_id": self.root_id, "path": remote_path(path, allow_root=False), "publish_state": published,
+        })
+
+    def comment_add(self, path, contents):
+        if not contents or not contents.strip():
+            raise PanError("评论不能为空。")
+        return self.api("POST", self.file_id_url(path, "/comments"), data={"contents": contents})
 
     def delete(self, path):
         return self.api("DELETE", self.root_url("/files/p" + parse.quote(remote_path(path, allow_root=False), safe="/")))
@@ -488,16 +690,141 @@ class Pan:
         return self.root_url("/files/" + identifier(self.meta(path)["id"]) + suffix)
 
     def share(self, path, *, ttl_seconds=3600, password=None):
-        if ttl_seconds <= 0:
-            raise PanError("分享有效期必须 > 0 秒。")
-        value = self.api("POST", self.file_id_url(path, "/shares"), {
-            "expires_at_millis": int(time.time() * 1000) + int(ttl_seconds * 1000), "password": password,
+        if not isinstance(ttl_seconds, int) or isinstance(ttl_seconds, bool) or ttl_seconds <= 0:
+            raise PanError("分享有效期必须是正整数秒。")
+        issued_at = int(time.time() * 1000)
+        route = self.file_id_url(path, "/shares")
+        value = self.api("POST", route, {
+            "timeout": str(ttl_seconds) + "s", "password": password,
         })
-        url = parse.urlsplit(value.get("url", ""))
-        if url.hostname == "10.10.95.8" and url.path == "/share":
-            value["url"] = parse.urlunsplit(("https", "pan.buct.edu.cn", url.path, url.query, url.fragment))
-            value["url_rewritten_to_school_domain"] = True
+        expiry_info = value.get("expires_at") if isinstance(value, dict) else None
+        creation_info = value.get("created_at") if isinstance(value, dict) else None
+        expires = expiry_info.get("millis") if isinstance(expiry_info, dict) else None
+        created = creation_info.get("millis", issued_at) if isinstance(creation_info, dict) else issued_at
+        if not isinstance(expires, int) or abs(expires - created - ttl_seconds * 1000) > 5000:
+            revoked = False
+            if isinstance(value, dict) and value.get("id"):
+                try:
+                    self.api("DELETE", route + "/" + identifier(value["id"]))
+                    revoked = True
+                except PanError:
+                    pass
+            raise PanError("服务端没有返回所需有效期；已停止交付分享链接。",
+                           details={"share_id": value.get("id") if isinstance(value, dict) else None,
+                                    "revoked": revoked, "requested_ttl_seconds": ttl_seconds})
+        value["url"] = ORIGIN + "/#/share?" + parse.urlencode({"id": value["id"]})
+        value["url_rewritten_to_school_domain"] = True
         return redact(value, (self.session.token,))
+
+
+def share_identifier(value):
+    if "://" not in value:
+        identifier(value)
+        return value
+    url = parse.urlsplit(value)
+    if url.hostname not in {"pan.buct.edu.cn", "10.10.95.8"}:
+        raise PanError("分享地址必须属于学校网盘。")
+    query = parse.parse_qs(url.query)
+    if url.fragment:
+        query.update(parse.parse_qs(parse.urlsplit(url.fragment).query))
+    ids = query.get("id", [])
+    if len(ids) != 1:
+        raise PanError("分享地址需要且只能包含一个 id。")
+    identifier(ids[0])
+    return ids[0]
+
+
+class SharedPan(Pan):
+    """Anonymous share requests use only a share token, never the account's cached token."""
+
+    def __init__(self, share, *, opener=None, timeout=60, transfer_timeout=300):
+        super().__init__(Session("", "shared"), opener=opener, timeout=timeout, transfer_timeout=transfer_timeout)
+        self.share_id = share_identifier(share)
+        self.route = "/s/" + identifier(self.share_id)
+
+    def _url(self, path, params=()):
+        if path != self.route and not path.startswith(self.route + "/"):
+            raise PanError("匿名请求必须位于当前分享内。")
+        values = list(params.items()) if isinstance(params, dict) else list(params)
+        self.request_secrets.update(str(v) for k, v in values if k in {"token", "share_access_token", "password"} and v)
+        values = [(k, v) for k, v in values if v is not None and k != "locale"]
+        return BASE + path + "?" + parse.urlencode(values + [("locale", "zh_CN")])
+
+    def _api_error(self, status, body):
+        try:
+            super()._api_error(status, body)
+        except AuthRequired as exc:
+            raise PanError("分享访问凭据无效；核对链接、有效期和提取码。", status=status, code=exc.code) from None
+
+    def share_meta(self):
+        return self.api("GET", self.route + "/meta")
+
+    def share_access(self, password=None):
+        if password:
+            self.api("POST", self.route + "/verify_password", {"password": password})
+        value = self.api("GET", self.route + "/access_token")
+        if not isinstance(value, dict) or not isinstance(value.get("token"), str) or not value["token"]:
+            raise PanError("服务器没有返回分享访问凭据。")
+        self.request_secrets.add(value["token"])
+        return value["token"]
+
+    def share_ls(self, path="/", password=None):
+        return self.api("GET", self.route + "/list_folder", {
+            "relative_path": remote_path(path), "password": password,
+        })
+
+    def share_download(self, output, *, password=None, meta_id=None, version=None, offset=None, nbytes=None,
+                       overwrite=False):
+        if meta_id:
+            identifier(meta_id)
+            if any(v is not None for v in (version, offset, nbytes)):
+                raise PanError("分享目录单项下载不支持版本或切片参数。")
+        token = self.share_access(password)
+        if meta_id:
+            route = self.route + "/zip_download"
+            params = {"share_access_token": token, "meta_id": meta_id, "password": password}
+        else:
+            route = self.route
+            params = {"token": token, "password": password, "version": version, "offset": offset, "bytes": nbytes}
+        return self.save_stream(route, output, params, overwrite=overwrite)
+
+    def share_zip(self, meta_ids, output, *, password=None, overwrite=False):
+        if len(meta_ids) < 2:
+            raise PanError("分享打包需要选择至少两项；单项用 share-download --meta-id 保存原文件。")
+        for meta_id in meta_ids:
+            identifier(meta_id)
+        token = self.share_access(password)
+        params = [("share_access_token", token), ("password", password)] + [("meta_id", mid) for mid in meta_ids]
+        return self.save_stream(self.route + "/zip_download", output, params, overwrite=overwrite)
+
+    def share_preview(self, output, *, password=None, meta_id=None, overwrite=False):
+        token = self.share_access(password)
+        if meta_id is None:
+            meta_id = self.share_meta().get("meta_id")
+        identifier(meta_id)
+        return self.save_stream(self.route + "/previews", output, {
+            "token": token, "meta_id": meta_id, "password": password,
+        }, overwrite=overwrite)
+
+    def share_transfer(self, client, path, *, password=None, relative_path=None):
+        client.ensure_destination_free(path)
+        token = self.share_access(password)
+        params = {"share_access_token": token, "root_id": client.root_id,
+                  "path": remote_path(path, allow_root=False), "password": password}
+        operation = "/transfer"
+        if relative_path is not None:
+            params["relative_path"] = remote_path(relative_path)
+            operation = "/transfer_folder_item"
+        return client.api("POST", self.route + operation, params)
+
+
+def read_password(args):
+    if not getattr(args, "password_stdin", False):
+        return None
+    password = sys.stdin.readline().rstrip("\r\n")
+    if not password:
+        raise PanError("提取码标准输入为空。")
+    return password
 
 
 def cdp_info(endpoint):
@@ -620,11 +947,11 @@ def authenticate(cache, *, endpoint=DEFAULT_CDP, wait_seconds=600, force=False):
     raise AuthRequired("尚未完成学校认证；浏览器窗口已保留，完成登录后重新执行原命令。")
 
 
-def ensure_session(cache, *, no_browser=False, endpoint=DEFAULT_CDP, wait_seconds=600):
+def ensure_session(cache, *, no_browser=False, endpoint=DEFAULT_CDP, wait_seconds=600, timeout=60):
     session = cache.load()
     if session:
         try:
-            Pan(session).space()
+            Pan(session, timeout=timeout).space()
             return session
         except AuthRequired:
             cache.clear()
@@ -641,6 +968,8 @@ def build_parser():
     parser.add_argument("--no-browser", action="store_true", help="无有效会话时直接报错，供无人值守调用")
     parser.add_argument("--cdp", default=DEFAULT_CDP, help="已有/专用 Chromium 本机调试地址")
     parser.add_argument("--auth-timeout", type=int, default=600, help="等待用户认证的秒数")
+    parser.add_argument("--timeout", type=float, default=60, help="普通 API 请求超时秒数，默认 60")
+    parser.add_argument("--transfer-timeout", type=float, default=300, help="每块上传、提交及下载超时秒数，默认 300")
     commands = parser.add_subparsers(dest="command", required=True)
 
     def command(name, help_text):
@@ -657,54 +986,100 @@ def build_parser():
     mode.add_argument("--force", action="store_true", help="清除过期登录标记并重新认证")
     mode.add_argument("--status", action="store_true", help="只检查缓存和 token 有效性")
     mode.add_argument("--clear-cache", action="store_true", help="只清除本地缓存，不注销服务器会话")
-    command("space", "空间用量及权限摘要")
+    space = command("space", "空间用量及权限摘要")
+    space.add_argument("--real-time", action="store_true", help="读取实时空间统计")
     command("user", "当前账号资料")
     command("clients", "公开客户端下载列表，不需要认证")
+    catalog = command("api-catalog", "完整接口清单与实测状态，不需要认证")
+    catalog.add_argument("--all", action="store_true", dest="all_entries")
+    catalog.add_argument("--category", help="按 SDK 分类过滤，如 fileop、share、group")
+    catalog.add_argument("--status", choices=["available", "conditional", "unavailable", "restricted", "stub"])
     for name, label in [("groups", "已加入群组"), ("group-roots", "可见群组目录（不代表已有权限）"),
-                        ("trash", "回收站"), ("notices", "公告"), ("tags", "空间标签统计")]:
+                        ("trash", "回收站"), ("notices", "公告"), ("tags", "空间标签统计"),
+                        ("links", "当前账号登录会话列表，输出隐藏 token")]:
         paging(command(name, label))
+    for name, label in [("group-info", "已加入群组的详情"), ("group-members", "已加入群组成员")]:
+        item = command(name, label)
+        if name == "group-members":
+            paging(item)
+        item.add_argument("selector", nargs="?", help="完整群组名或 ID；也可用全局 --group")
     ls = paging(command("ls", "列目录"))
     ls.add_argument("path", nargs="?", default="/")
     meta = command("meta", "文件/目录元数据")
     meta.add_argument("path")
+    meta_id = command("meta-id", "按文件 ID 查询元数据")
+    meta_id.add_argument("meta_id")
+    perms = command("permissions", "读取目录权限树；文件操作权限使用 meta")
+    perms.add_argument("path", nargs="?", default="/")
+    files = paging(command("files", "按后缀、标签、类型和发布状态筛选文件"))
+    files.add_argument("path", nargs="?", default="/")
+    files.add_argument("--suffix", action="append", default=[])
+    files.add_argument("--tag")
+    files.add_argument("--file-type", choices=["DOC", "PICTURE", "VIDEO", "AUDIO", "OTHER"])
+    files.add_argument("--created-by")
+    publication = files.add_mutually_exclusive_group()
+    publication.add_argument("--published", action="store_true")
+    publication.add_argument("--unpublished", action="store_true")
+    files.add_argument("--time-unit", type=str.lower, choices=["year", "month", "day"])
+    files.add_argument("--time-value")
     search = paging(command("search", "索引搜索；空结果不保证文件不存在"))
     search.add_argument("query")
     search.add_argument("--path", default="/")
+    search.add_argument("--full-text", action="store_true")
+    keywords = paging(command("keywords", "提取指定文件的索引关键词"))
+    keywords.add_argument("path")
     find = command("find", "在指定目录范围遍历文件名，作为索引搜索的替代")
     find.add_argument("query")
     find.add_argument("--path", default="/")
     find.add_argument("--max-folders", type=int, default=200)
     find.add_argument("--max-results", type=int, default=1000)
-    for name, label in [("download", "流式下载"), ("preview", "保存预览/缩略图")]:
+    for name, label in [("download", "流式下载"), ("download-id", "按文件 ID 流式下载"), ("preview", "保存预览/缩略图")]:
         item = command(name, label)
-        item.add_argument("path")
+        item.add_argument("meta_id" if name == "download-id" else "path")
         item.add_argument("--output", required=True)
         item.add_argument("--overwrite", action="store_true", help="明确覆盖本地目标文件")
-        if name == "download":
+        if name in {"download", "download-id"}:
             item.add_argument("--offset", type=int)
             item.add_argument("--bytes", type=int, dest="nbytes")
             item.add_argument("--version", type=int)
         else:
-            item.add_argument("--kind", choices=["preview", "thumbnail", "pdf_preview"], default="preview")
+            item.add_argument("--kind", choices=["preview", "thumbnail", "pdf_preview", "previews"], default="preview")
+    video_meta = command("video-meta", "读取视频编码信息，需传入视频文件")
+    video_meta.add_argument("path")
+    video_meta.add_argument("--version", type=int)
     zip_command = command("zip", "打包下载指定文件 ID")
     zip_command.add_argument("--meta-id", action="append", required=True)
     zip_command.add_argument("--output", required=True)
     zip_command.add_argument("--overwrite", action="store_true")
-    upload = command("upload", "分块上传并提交，默认不覆盖同名文件")
+    upload = command("upload", "官方兼容上传；50 MiB 及以下 multipart，其余分块，默认不覆盖")
     upload.add_argument("local")
     upload.add_argument("path")
     upload.add_argument("--overwrite", action="store_true")
     upload.add_argument("--parents", action="store_true")
     upload.add_argument("--chunk-mib", type=float, default=10)
+    upload.add_argument("--upload-mode", choices=["auto", "multipart", "chunked"], default="auto")
     upload.add_argument("--upload-id", help="仅续传已确认状态的上传会话")
     upload.add_argument("--offset", type=int, default=0, help="服务器已确认的总字节数")
-    for name, label in [("mkdir", "新建目录"), ("rm", "删除到回收站")]:
+    for name, label in [("mkdir", "新建目录"), ("rm", "删除到回收站"),
+                        ("publish", "设置文件为已发布"), ("unpublish", "设置文件为未发布")]:
         item = command(name, label)
         item.add_argument("path")
     for name, label in [("mv", "移动/重命名，目标需含文件名"), ("cp", "同空间复制，目标需含文件名")]:
         item = command(name, label)
         item.add_argument("source")
         item.add_argument("destination")
+        if name == "cp":
+            target = item.add_mutually_exclusive_group()
+            target.add_argument("--to-group", help="目标已加入群组名称/ID")
+            target.add_argument("--to-root-id", help="目标空间 root ID")
+    rollback = command("rollback", "恢复一个已列出的历史版本")
+    rollback.add_argument("path")
+    rollback.add_argument("--version", type=int, required=True)
+    set_tags = command("set-tags", "替换文件标签或明确清空")
+    set_tags.add_argument("path")
+    tag_selection = set_tags.add_mutually_exclusive_group(required=True)
+    tag_selection.add_argument("--tag", action="append")
+    tag_selection.add_argument("--clear", action="store_true")
     restore = command("restore", "按回收站条目 ID 恢复")
     restore.add_argument("trash_id")
     purge = command("purge", "彻底删除一个回收站条目")
@@ -715,6 +1090,19 @@ def build_parser():
         item.add_argument("path")
     count = command("share-count", "分享数量")
     count.add_argument("path")
+    for name, label in [("comment-add", "添加评论，内容从标准输入读取"),
+                        ("comment-get", "读取一个评论"), ("comment-rm", "删除一个或该文件全部评论")]:
+        item = command(name, label)
+        item.add_argument("path")
+        if name == "comment-get":
+            item.add_argument("--comment-id", required=True)
+        elif name == "comment-rm":
+            selected = item.add_mutually_exclusive_group(required=True)
+            selected.add_argument("--comment-id")
+            selected.add_argument("--all", action="store_true", dest="all_comments")
+    share_get = command("share-get", "读取一个已创建分享（密码隐藏）")
+    share_get.add_argument("path")
+    share_get.add_argument("--share-id", required=True)
     share = command("share", "创建分享；默认有效期一小时")
     share.add_argument("path")
     share.add_argument("--ttl-seconds", type=int, default=3600)
@@ -726,6 +1114,33 @@ def build_parser():
     selection.add_argument("--all", action="store_true", dest="all_shares")
     delta = command("delta", "读取增量变更；不自动修改本地或远端文件")
     delta.add_argument("--cursor", default="0")
+    notice = command("notice", "读取一个公告")
+    notice.add_argument("notice_id")
+    stats = command("stats", "当前空间的文件、容量和上传统计")
+    stats.add_argument("--kind", choices=["summary", "top", "files", "bytes"], default="summary")
+    paging(stats)
+    stats.add_argument("--file-type", choices=["DOC", "PICTURE", "VIDEO", "AUDIO", "OTHER"], default="DOC")
+    stats.add_argument("--category", type=str.lower, choices=["year", "month", "day"], default="year")
+    for name, label in [("share-meta", "匿名分享元数据"), ("share-ls", "匿名分享目录"),
+                        ("share-download", "匿名分享或目录内单项下载"), ("share-zip", "匿名分享内至少两项打包下载"),
+                        ("share-preview", "保存匿名分享预览"), ("share-transfer", "转存指定分享到目标空间")]:
+        item = command(name, label)
+        item.add_argument("share", help="分享 ID 或学校网盘分享链接")
+        if name != "share-meta":
+            item.add_argument("--password-stdin", action="store_true")
+        if name == "share-ls":
+            item.add_argument("--path", default="/")
+        elif name == "share-transfer":
+            item.add_argument("path")
+            item.add_argument("--relative-path", help="转存分享目录内单项时指定分享内路径")
+        elif name in {"share-download", "share-preview", "share-zip"}:
+            item.add_argument("--output", required=True)
+            item.add_argument("--overwrite", action="store_true")
+            item.add_argument("--meta-id", action="append" if name == "share-zip" else "store", required=name == "share-zip")
+            if name == "share-download":
+                item.add_argument("--version", type=int)
+                item.add_argument("--offset", type=int)
+                item.add_argument("--bytes", type=int, dest="nbytes")
     return parser
 
 
@@ -736,40 +1151,91 @@ def dispatch(args, client):
         return client.paged(fetch, offset=args.offset, limit=args.limit, all_pages=args.all_pages)
 
     if name == "space":
-        return client.space()
+        return client.space(real_time=args.real_time)
     if name == "user":
         return client.api("GET", "/users/" + identifier(client.session.user_id))
     if name == "ls":
         return page(lambda off, lim: client.ls(args.path, off, lim))
     if name == "meta":
         return client.meta(args.path)
+    if name == "meta-id":
+        return client.meta_id(args.meta_id)
+    if name == "permissions":
+        return client.permissions(args.path)
+    if name == "files":
+        if (args.time_unit is None) != (args.time_value is None):
+            raise PanError("时间筛选需要同时指定 --time-unit 和 --time-value。")
+        return page(lambda off, lim: client.list_files(args.path, off, lim, file_type=args.file_type,
+                    suffixes=args.suffix, tag=args.tag, created_by=args.created_by,
+                    published=True if args.published else False if args.unpublished else None,
+                    time_unit=args.time_unit, time_value=args.time_value))
     if name == "groups":
         return page(client.groups)
     if name == "group-roots":
         return page(lambda off, lim: client.api("GET", "/groups/list_group_roots", {"offset": off, "limit": lim}))
+    if name in {"group-info", "group-members"}:
+        group = client.use_group(args.selector) if args.selector is not None else getattr(client, "selected_group", None)
+        if group is None:
+            raise PanError("请提供已加入群组的完整名称/ID，或使用全局 --group。")
+        route = "/groups/" + identifier(group["id"])
+        if name == "group-info":
+            return client.api("GET", route)
+        return page(lambda off, lim: client.api("GET", route + "/users", {"offset": off, "limit": lim}))
+    if name == "links":
+        return page(lambda off, lim: client.api("GET", "/users/" + identifier(client.session.user_id) + "/links",
+                                                {"offset": off, "limit": lim}))
     if name == "search":
-        return page(lambda off, lim: client.search(args.query, args.path, off, lim))
+        return page(lambda off, lim: client.search(args.query, args.path, off, lim, full_text=args.full_text))
+    if name == "keywords":
+        meta_id = client.meta(args.path)["id"]
+        return page(lambda off, lim: client.api("GET", "/search/extract_keywords", {
+            "root_id": client.root_id, "meta_id": meta_id, "offset": off, "limit": lim,
+        }))
     if name == "find":
         return client.find(args.query, args.path, max_folders=args.max_folders, max_results=args.max_results)
-    if name == "download":
+    if name in {"download", "download-id"}:
         if (args.offset is not None and args.offset < 0) or (args.nbytes is not None and args.nbytes < 0):
             raise PanError("下载 offset/bytes 必须 >= 0；bytes 是长度，不能传 start-end。")
+        if name == "download-id":
+            return client.save_stream(client.root_url("/files/" + identifier(args.meta_id)), args.output, {
+                "offset": args.offset, "bytes": args.nbytes, "version": args.version,
+            }, overwrite=args.overwrite)
         return client.download(args.path, args.output, offset=args.offset, nbytes=args.nbytes,
                                version=args.version, overwrite=args.overwrite)
     if name == "preview":
         return client.save_stream(client.file_id_url(args.path, "/" + args.kind), args.output, overwrite=args.overwrite)
+    if name == "video-meta":
+        return client.api("GET", client.file_id_url(args.path, "/video_meta"), {"version": args.version})
     if name == "zip":
         for meta_id in args.meta_id:
             identifier(meta_id)
         return client.save_stream(client.root_url("/files/zip_download"), args.output,
                                   [("meta_id", x) for x in args.meta_id], overwrite=args.overwrite)
     if name == "upload":
+        if not math.isfinite(args.chunk_mib) or args.chunk_mib <= 0:
+            raise PanError("分块大小必须是有限的正 MiB 数。")
         return client.upload(args.local, args.path, overwrite=args.overwrite, parents=args.parents,
-                             chunk_size=int(args.chunk_mib * 1024 * 1024), upload_id=args.upload_id, offset=args.offset)
+                             chunk_size=int(args.chunk_mib * 1024 * 1024), upload_id=args.upload_id, offset=args.offset,
+                             mode=args.upload_mode)
     if name == "mkdir":
         return client.mkdir(args.path)
     if name in {"mv", "cp"}:
+        if name == "cp" and (args.to_group is not None or args.to_root_id is not None):
+            target_root = args.to_root_id
+            if args.to_group is not None:
+                target = Pan(client.session, opener=client.opener, refresh=client.refresh,
+                             timeout=client.timeout, transfer_timeout=client.transfer_timeout)
+                target_root = target.use_group(args.to_group)["root_id"]
+                client.session = target.session
+                client.request_secrets.update(target.request_secrets)
+            return client.copy_across(args.source, args.destination, target_root)
         return client.move_or_copy("move" if name == "mv" else "copy", args.source, args.destination)
+    if name == "rollback":
+        return client.rollback(args.path, args.version)
+    if name == "set-tags":
+        return client.set_tags(args.path, [] if args.clear else args.tag)
+    if name in {"publish", "unpublish"}:
+        return client.set_published(args.path, name == "publish")
     if name == "rm":
         return client.delete(args.path)
     if name == "trash":
@@ -784,11 +1250,17 @@ def dispatch(args, client):
         return page(lambda off, lim: client.api("GET", route, {"offset": off, "limit": lim}))
     if name == "share-count":
         return client.api("GET", client.file_id_url(args.path, "/shares/count"))
+    if name == "comment-add":
+        return client.comment_add(args.path, sys.stdin.read())
+    if name in {"comment-get", "comment-rm"}:
+        route = client.file_id_url(args.path, "/comments")
+        if args.comment_id:
+            route += "/" + identifier(args.comment_id)
+        return client.api("GET" if name == "comment-get" else "DELETE", route)
+    if name == "share-get":
+        return client.api("GET", client.file_id_url(args.path, "/shares/" + identifier(args.share_id)))
     if name == "share":
-        password = sys.stdin.readline().rstrip("\r\n") if args.password_stdin else None
-        if args.password_stdin and not password:
-            raise PanError("分享密码标准输入为空；未创建分享。")
-        return client.share(args.path, ttl_seconds=args.ttl_seconds, password=password)
+        return client.share(args.path, ttl_seconds=args.ttl_seconds, password=read_password(args))
     if name == "unshare":
         route = client.file_id_url(args.path, "/shares")
         if args.share_id:
@@ -798,10 +1270,69 @@ def dispatch(args, client):
         return client.api("POST", "/delta", {"root_id": client.root_id, "cursor_id": args.cursor})
     if name == "notices":
         return page(lambda off, lim: client.api("GET", "/notices", {"offset": off, "limit": lim}))
+    if name == "notice":
+        return client.api("GET", "/notices/" + identifier(args.notice_id))
+    if name == "stats":
+        suffix = {"summary": "root_summary", "top": "top", "files": "file_summary", "bytes": "byte_summary"}[args.kind]
+        route = "/statistics/" + identifier(client.root_id) + "/" + suffix
+        if args.kind == "files":
+            return page(lambda off, lim: client.api("GET", route, {
+                "file_type": args.file_type, "category": args.category, "offset": off, "limit": lim,
+            }))
+        if args.all_pages or args.offset:
+            raise PanError("此统计接口没有已验证的分页；--all/--offset 仅用于 stats --kind files。")
+        return client.api("GET", route, {"limit": args.limit} if args.kind == "top" else {})
     if name == "tags":
         return page(lambda off, lim: client.api("GET", "/statistics/" + identifier(client.root_id) + "/top_tags",
                                               {"offset": off, "limit": lim}))
+    if name == "share-transfer":
+        shared = SharedPan(args.share, timeout=client.timeout, transfer_timeout=client.transfer_timeout)
+        return shared.share_transfer(client, args.path, password=read_password(args), relative_path=args.relative_path)
     raise PanError("未识别的命令。")
+
+
+def dispatch_shared(args, client):
+    name = args.command
+    if name == "share-meta":
+        return client.share_meta()
+    password = read_password(args)
+    if name == "share-ls":
+        return client.share_ls(args.path, password)
+    if name == "share-download":
+        if (args.offset is not None and args.offset < 0) or (args.nbytes is not None and args.nbytes < 0):
+            raise PanError("下载 offset/bytes 必须 >= 0。")
+        return client.share_download(args.output, password=password, meta_id=args.meta_id, version=args.version,
+                                     offset=args.offset, nbytes=args.nbytes, overwrite=args.overwrite)
+    if name == "share-zip":
+        return client.share_zip(args.meta_id, args.output, password=password, overwrite=args.overwrite)
+    if name == "share-preview":
+        return client.share_preview(args.output, password=password, meta_id=args.meta_id, overwrite=args.overwrite)
+    raise PanError("未识别的匿名分享命令。")
+
+
+def api_catalog(args):
+    path = Path(__file__).resolve().parents[1] / "references/endpoints.json"
+    try:
+        catalog = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise PanError("接口清单缺失或损坏；请安装完整 skill 包。") from None
+    entries = catalog["entries"]
+    if args.category:
+        categories = sorted({e["sdk"].split(".")[0] for e in entries})
+        if args.category not in categories:
+            raise PanError("未知 SDK 分类；可用分类：" + ", ".join(categories))
+        entries = [e for e in entries if e["sdk"].split(".")[0] == args.category]
+    if args.status:
+        entries = [e for e in entries if e["status"] == args.status]
+    counts = {}
+    for entry in entries:
+        counts[entry["status"]] = counts.get(entry["status"], 0) + 1
+    result = {key: catalog[key] for key in ("checked_at", "frontend", "source")}
+    result.update({"scope": catalog["scope"], "probed_definitions": catalog["probed_definitions"],
+                   "total": len(entries), "counts": counts})
+    if args.all_entries or args.category or args.status:
+        result["entries"] = entries
+    return result
 
 
 def emit(value, secrets=()):
@@ -814,8 +1345,17 @@ def main(argv=None):
         args = build_parser().parse_args(argv)
         if args.auth_timeout < 1:
             raise PanError("认证等待时间必须 > 0。")
+        if any(not math.isfinite(v) or v <= 0 for v in (args.timeout, args.transfer_timeout)):
+            raise PanError("接口和传输超时必须是有限的正秒数。")
+        if args.command == "api-catalog":
+            emit(api_catalog(args))
+            return 0
+        if args.command in {"share-meta", "share-ls", "share-download", "share-zip", "share-preview"}:
+            shared = SharedPan(args.share, timeout=args.timeout, transfer_timeout=args.transfer_timeout)
+            emit(dispatch_shared(args, shared), shared.request_secrets)
+            return 0
         if args.command == "clients":
-            with request.build_opener(SameOriginRedirect()).open(BASE + "/clients/list_distinct_clients", timeout=30) as response:
+            with request.build_opener(SameOriginRedirect()).open(BASE + "/clients/list_distinct_clients", timeout=args.timeout) as response:
                 emit(json.load(response))
             return 0
         cache = SessionCache()
@@ -832,7 +1372,7 @@ def main(argv=None):
                     emit({"cached": False, "authenticated": False})
                     return 2
                 try:
-                    Pan(cached).space()
+                    Pan(cached, timeout=args.timeout).space()
                 except AuthRequired:
                     emit({"cached": True, "authenticated": False, "reason": "token_invalid"})
                     return 2
@@ -843,10 +1383,12 @@ def main(argv=None):
                     raise PanError("--force 重新认证需要浏览器；移除 --no-browser。")
                 session = authenticate(cache, endpoint=args.cdp, wait_seconds=args.auth_timeout, force=True)
             else:
-                session = ensure_session(cache, no_browser=args.no_browser, endpoint=args.cdp, wait_seconds=args.auth_timeout)
+                session = ensure_session(cache, no_browser=args.no_browser, endpoint=args.cdp, wait_seconds=args.auth_timeout,
+                                         timeout=args.timeout)
             emit({"authenticated": True, "root_id": session.root_id, "user_id": session.user_id, "token_cached": True})
             return 0
-        session = ensure_session(cache, no_browser=args.no_browser, endpoint=args.cdp, wait_seconds=args.auth_timeout)
+        session = ensure_session(cache, no_browser=args.no_browser, endpoint=args.cdp, wait_seconds=args.auth_timeout,
+                                 timeout=args.timeout)
         secrets.append(session.token)
         refreshed = False
 
@@ -862,7 +1404,7 @@ def main(argv=None):
             secrets.append(result.token)
             return result
 
-        client = Pan(session, args.root_id, refresh=refresh)
+        client = Pan(session, args.root_id, refresh=refresh, timeout=args.timeout, transfer_timeout=args.transfer_timeout)
         if args.group is not None:
             client.use_group(args.group)
         emit(dispatch(args, client), secrets)
@@ -881,6 +1423,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")

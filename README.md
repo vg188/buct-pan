@@ -47,7 +47,7 @@ python -B skills/buct-pan/scripts/pan.py --help
 
 token 不通过命令参数传入，不打包到发布文件。Windows 缓存位于 `%LOCALAPPDATA%\Codex\buct-pan`，由当前用户的 DPAPI 加密；专用浏览器使用同目录下的独立 profile。认证缺失或过期会打开浏览器等待用户完成学校认证。详情见 [认证说明](skills/buct-pan/references/auth.md)。
 
-上传和下载默认保护同名目标；明确要覆盖时使用 `--overwrite`。写请求超时的结果可能不确定，脚本会停止自动重试。功能与实测范围见 [API 说明](skills/buct-pan/references/api.md) 和 [验证记录](skills/buct-pan/references/live-check.md)。
+上传和下载默认保护同名目标；明确要覆盖时使用 `--overwrite`。上传自动对齐官方网页：50 MiB 及以下采用流式 multipart，更大文件使用 10 MiB 分块。普通请求等待默认 60 秒，传输等待默认 300 秒，可用全局 `--timeout` / `--transfer-timeout` 调整。响应中断时只读目标状态来确认提交，不重复写入未知状态的数据。功能与实测范围见 [API 说明](skills/buct-pan/references/api.md) 和 [验证记录](skills/buct-pan/references/live-check.md)。
 
 ## 群组文件与约 2T 空间
 
@@ -58,9 +58,26 @@ python -B skills/buct-pan/scripts/pan.py --group '项目资料' space
 python -B skills/buct-pan/scripts/pan.py --group '项目资料' upload 'E:\work\实验数据.zip' '/共享资料/实验数据.zip' --parents
 python -B skills/buct-pan/scripts/pan.py --group '项目资料' download '/共享资料/实验数据.zip' --output 'E:\work\实验数据.zip'
 python -B skills/buct-pan/scripts/pan.py --group '项目资料' find '实验数据' --path '/共享资料'
+python -B skills/buct-pan/scripts/pan.py cp '/资料/报告.pdf' '/共享资料/报告.pdf' --to-group '项目资料'
 ```
 
 将示例群组名称替换为实际名称。目录、分享、回收站和历史版本命令同样可以使用 `--group`；也可通过 `--root-id` 显式选择，两种参数互斥。下载、上传、覆盖和删除各自需要对应权限，加入群组不等于拥有全部文件的写权限。
+
+## 接口覆盖与增强命令
+
+当前网页 SDK 的 167 个定义全部收录，119 个有真实请求证据：80 可用，11 具有输入/格式/资源条件，27 样本未通过。其余认证或管理写操作及 4 个空实现标明边界。用无需账号的 `api-catalog` 查询，不能把源码里存在误当成当前账号可用。
+
+```powershell
+python -B skills/buct-pan/scripts/pan.py api-catalog
+python -B skills/buct-pan/scripts/pan.py api-catalog --category share --all
+python -B skills/buct-pan/scripts/pan.py files '/资料' --suffix pdf --tag '实验' --all
+python -B skills/buct-pan/scripts/pan.py search '实验数据' --path '/资料' --full-text --all
+python -B skills/buct-pan/scripts/pan.py stats --kind summary
+python -B skills/buct-pan/scripts/pan.py share '/资料/报告.pdf' --ttl-seconds 86400
+python -B skills/buct-pan/scripts/pan.py share-download SHARE_ID --output 'E:\work\报告.pdf' --password-stdin
+```
+
+分享使用实际生效的 `timeout=Ns` 并核验到期时间；旧 `expires_at_millis` 在当前部署会被忽略。匿名分享命令使用独立分享凭据，只有转存需要账号。跨空间复制、评论增删、标签、版本恢复和目录权限读取的完整用法见 skill；权限修改和群组创建等未通过功能不会被承诺为可用。
 
 ## 开发与发布
 
@@ -79,18 +96,18 @@ python -B scripts/build_release.py
 
 1. 修改源码，更新 `VERSION` 和 `CHANGELOG.md`。
 2. 运行上述本地检查，提交到 `main`。
-3. 创建与 `VERSION` 相同的标签，如 `v0.1.1`，推送标签。GitHub Actions 在 Windows / Linux 上检查后，自动建立 GitHub Release 并上传 ZIP、校验文件和版本元数据。
+3. 创建与 `VERSION` 相同的标签，如下一版 `v0.2.1`，推送标签。GitHub Actions 在 Windows / Linux 上检查后，自动建立 GitHub Release 并上传 ZIP、校验文件和版本元数据。
 
 ```powershell
 git push origin main
-git tag -a v0.1.1 -m 'Release v0.1.1'
-git push origin v0.1.1
+git tag -a v0.2.1 -m 'Release v0.2.1'
+git push origin v0.2.1
 ```
 
 产品页的主下载入口始终指向 GitHub 最新发布。更新 H5 镜像时，在 Actions 发布成功后下载该版本的实际资产，再同步并提交 `vg188/h5-release`：
 
 ```powershell
-gh release download v0.1.1 --repo vg188/buct-pan --dir dist --clobber --pattern buct-pan.zip --pattern release.json --pattern SHA256SUMS.txt
+gh release download v0.2.1 --repo vg188/buct-pan --dir dist --clobber --pattern buct-pan.zip --pattern release.json --pattern SHA256SUMS.txt
 python -B scripts/sync_h5.py --h5-root E:\codex\h5-release
 ```
 
@@ -98,4 +115,4 @@ python -B scripts/sync_h5.py --h5-root E:\codex\h5-release
 
 ## 验证
 
-客户端测试覆盖认证拒绝后的有限重试、账号变化停止、token 遮蔽与缓存、浏览器认证后导航、分页、分块上传、下载保护、分享有效期和打包路径。发布测试检查包文件范围、元数据校验与静态页面生成。CI 使用测试账号数据，不连接学校账号或执行学校网盘写操作。
+59 项客户端测试覆盖认证有限重试、账号变化停止、token 遮蔽、分页、流式 multipart/分块、上传结果核对、同名保护、分享有效期、独立分享凭据和离线接口清单；9 项发布测试检查包文件范围、元数据与静态页面。42 次真实 CLI 检查另有实测记录。CI 使用隔离 fixture 数据，不连接学校账号或执行网盘写操作。

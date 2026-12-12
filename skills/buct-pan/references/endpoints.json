@@ -1,0 +1,3026 @@
+{
+  "schema": 1,
+  "checked_at": "2026-12-13",
+  "timezone": "Asia/Shanghai",
+  "base": "https://pan.buct.edu.cn/v1",
+  "frontend": {
+    "version": "v4.0.1",
+    "bundle": "app.a64ba000891d5ab4c4b5.js",
+    "sha256": "9b80c37b45bb2fb09f329910aab9e46ef53a7e1d2cf7f913bae025d8502a8fb8"
+  },
+  "source": "本机登录后的真实页面、页面公开 SDK、当前账号隔离目录/已加入可写群组实测。",
+  "scope": "当前网页 SDK 的全部 167 个定义（含 4 个空实现）；不猜测未暴露的后台接口。认证、其他账号和系统管理写操作仅记录源码契约。",
+  "definitions": 167,
+  "probed_definitions": 119,
+  "recorded_requests": 183,
+  "counts": {
+    "restricted": 45,
+    "unavailable": 27,
+    "available": 80,
+    "conditional": 11,
+    "stub": 4
+  },
+  "entries": [
+    {
+      "sdk": "local.signIn",
+      "method": "GET",
+      "path": "/signIn",
+      "query": [
+        "u",
+        "p",
+        "v"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "旧密码入口；仅从前端记录，不代替用户进行学校认证。",
+      "authentication": "user-completed-school-authentication",
+      "outside_v1": true
+    },
+    {
+      "sdk": "local.captcha",
+      "method": "GET",
+      "path": "/captcha",
+      "query": [],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "public",
+      "outside_v1": true
+    },
+    {
+      "sdk": "auth.signIn",
+      "method": "POST",
+      "path": "/auth/sign_in",
+      "query": [
+        "link_name",
+        "link_device",
+        "username",
+        "password",
+        "ldap_name"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录参数；本轮不执行密码、认证票据、改密或会话注销。",
+      "authentication": "user-completed-school-authentication"
+    },
+    {
+      "sdk": "auth.signOut",
+      "method": "POST",
+      "path": "/auth/sign_out",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录参数；本轮不执行密码、认证票据、改密或会话注销。",
+      "authentication": "user-completed-school-authentication"
+    },
+    {
+      "sdk": "auth.changePassword",
+      "method": "POST",
+      "path": "/auth/change_password",
+      "query": [
+        "username",
+        "password",
+        "new_password"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录参数；本轮不执行密码、认证票据、改密或会话注销。",
+      "authentication": "user-completed-school-authentication"
+    },
+    {
+      "sdk": "auth.forgetPassword",
+      "method": "POST",
+      "path": "/auth/forgot_password",
+      "query": [
+        "email"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录参数；本轮不执行密码、认证票据、改密或会话注销。",
+      "authentication": "user-completed-school-authentication"
+    },
+    {
+      "sdk": "auth.resetPassword",
+      "method": "POST",
+      "path": "/auth/reset_password",
+      "query": [
+        "new_password",
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录参数；本轮不执行密码、认证票据、改密或会话注销。",
+      "authentication": "user-completed-school-authentication"
+    },
+    {
+      "sdk": "auth.wiseduSSO",
+      "method": "POST",
+      "path": "/auth/wisedu_sso",
+      "query": [
+        "ticket",
+        "link_device"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录参数；本轮不执行密码、认证票据、改密或会话注销。",
+      "authentication": "user-completed-school-authentication"
+    },
+    {
+      "sdk": "auth.md5SSO",
+      "method": "POST",
+      "path": "/auth/md5_sso",
+      "query": [
+        "un",
+        "time",
+        "verify",
+        "link_device"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录参数；本轮不执行密码、认证票据、改密或会话注销。",
+      "authentication": "user-completed-school-authentication"
+    },
+    {
+      "sdk": "auth.rsaSSO",
+      "method": "POST",
+      "path": "/auth/rsa_sso",
+      "query": [
+        "data",
+        "link_device"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录参数；本轮不执行密码、认证票据、改密或会话注销。",
+      "authentication": "user-completed-school-authentication"
+    },
+    {
+      "sdk": "auth.thauthSSO",
+      "method": "POST",
+      "path": "/auth/thauth_sso",
+      "query": [
+        "ticket",
+        "link_device"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录参数；本轮不执行密码、认证票据、改密或会话注销。",
+      "authentication": "user-completed-school-authentication"
+    },
+    {
+      "sdk": "auth.forenetWXSSO",
+      "method": "POST",
+      "path": "/auth/forenet_wxsso",
+      "query": [
+        "token",
+        "link_device"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录参数；本轮不执行密码、认证票据、改密或会话注销。",
+      "authentication": "user-completed-school-authentication"
+    },
+    {
+      "sdk": "links.get",
+      "method": "GET",
+      "path": "/users/{uid}/links/{link_id}",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "返回单个会话 token；客户端输出必须隐藏。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "links.list",
+      "method": "GET",
+      "path": "/users/{uid}/links",
+      "query": [
+        "token",
+        "offset",
+        "limit"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "返回登录会话 token；客户端输出必须逐项隐藏。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "links.del",
+      "method": "DELETE",
+      "path": "/users/{uid}/links/{link_id}",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [
+        {
+          "method": "DELETE",
+          "http_status": 404
+        }
+      ],
+      "note": "未撤销真实登录会话；分享访问凭据样本不属于账号 links，DELETE 404 不证明端点缺失。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "links.delAll",
+      "method": "DELETE",
+      "path": "/users/{uid}/links",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录；不对真实账号、其他账号、全空间回收站或系统发布内容进行写测试。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "user.exists",
+      "method": "POST",
+      "path": "/users/exists",
+      "query": [],
+      "status": "conditional",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "POST JSON 只确认返回 name 字段；不能将其响应直接当作布尔判重结果。",
+      "authentication": "account-query-token",
+      "body": {
+        "type": "JSON",
+        "fields": [
+          "name",
+          "email"
+        ],
+        "validated_semantics": false
+      }
+    },
+    {
+      "sdk": "user.find",
+      "method": "GET",
+      "path": "/users/find",
+      "query": [
+        "token"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        },
+        {
+          "method": "POST",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "user.create",
+      "method": "POST",
+      "path": "/users",
+      "query": [
+        "password",
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录；不对真实账号、其他账号、全空间回收站或系统发布内容进行写测试。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "user.get",
+      "method": "GET",
+      "path": "/users/{uid}",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "user.list",
+      "method": "GET",
+      "path": "/users",
+      "query": [
+        "token",
+        "offset",
+        "limit",
+        "role",
+        "is_activated",
+        "is_blocked",
+        "sort_type",
+        "sort_order"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "user.listUserRoots",
+      "method": "GET",
+      "path": "/users/list_user_roots",
+      "query": [
+        "token",
+        "offset",
+        "limit",
+        "role",
+        "is_activated",
+        "is_blocked",
+        "sort_type",
+        "sort_order"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "GET 404；个人 root 从同源 localStorage.user.rootId 获取。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "user.update",
+      "method": "POST",
+      "path": "/users/{uid}/update",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录；不对真实账号、其他账号、全空间回收站或系统发布内容进行写测试。",
+      "authentication": "account-query-token",
+      "body": {
+        "type": "JSON",
+        "fields": [
+          "display_name"
+        ],
+        "validated_semantics": false
+      }
+    },
+    {
+      "sdk": "user.del",
+      "method": "DELETE",
+      "path": "/users/{uid}",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录；不对真实账号、其他账号、全空间回收站或系统发布内容进行写测试。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "user.verifyEmail",
+      "method": "POST",
+      "path": "/users/{uid}/verify_email",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录；不对真实账号、其他账号、全空间回收站或系统发布内容进行写测试。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "user.setPassword",
+      "method": "POST",
+      "path": "/users/{uid}/password",
+      "query": [
+        "token",
+        "new_password"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录；不对真实账号、其他账号、全空间回收站或系统发布内容进行写测试。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "user_avatar.set",
+      "method": "POST",
+      "path": "/users/{uid}/avatar",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录；不对真实账号、其他账号、全空间回收站或系统发布内容进行写测试。",
+      "authentication": "account-query-token",
+      "body": {
+        "type": "multipart/form-data",
+        "file_field": "file"
+      }
+    },
+    {
+      "sdk": "user_avatar.get",
+      "method": "GET",
+      "path": "/users/{uid}/avatar",
+      "query": [
+        "token",
+        "t",
+        "format",
+        "size"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 204
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "user_group.add",
+      "method": "POST",
+      "path": "/users/{uid}/groups",
+      "query": [
+        "group_id",
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "临时群组创建返回 500，未改动现有群组配置、成员或整个 root。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "user_group.get",
+      "method": "GET",
+      "path": "/users/{uid}/groups/{gid}",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "user_group.list",
+      "method": "GET",
+      "path": "/users/{uid}/groups",
+      "query": [
+        "token",
+        "offset",
+        "limit",
+        "role",
+        "types",
+        "is_activated",
+        "is_blocked"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "user_group.update",
+      "method": "POST",
+      "path": "/users/{uid}/groups/{gid}/update",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "临时群组创建返回 500，未改动现有群组配置、成员或整个 root。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "user_group.remove",
+      "method": "DELETE",
+      "path": "/users/{uid}/groups/{gid}",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "临时群组创建返回 500，未改动现有群组配置、成员或整个 root。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "group.exists",
+      "method": "POST",
+      "path": "/groups/exists",
+      "query": [
+        "token"
+      ],
+      "status": "conditional",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "POST JSON 只确认返回 name 字段；不能将其响应直接当作布尔判重结果。",
+      "authentication": "account-query-token",
+      "body": {
+        "type": "JSON",
+        "fields": [
+          "name"
+        ],
+        "validated_semantics": false
+      }
+    },
+    {
+      "sdk": "group.finds",
+      "method": "POST",
+      "path": "/groups/finds",
+      "query": [
+        "token"
+      ],
+      "status": "conditional",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        },
+        {
+          "method": "POST",
+          "http_status": 400,
+          "business_code": 400
+        },
+        {
+          "method": "POST",
+          "http_status": 500
+        }
+      ],
+      "note": "GET 404；POST JSON 数组 400、对象 500，当前前端无调用，输入契约未验证成功。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "group.create",
+      "method": "POST",
+      "path": "/groups",
+      "query": [
+        "token",
+        "owner_id"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 500
+        }
+      ],
+      "note": "按前端结构请求返回 500；已核对可见及已加入群组，未留下测试群组。",
+      "authentication": "account-query-token",
+      "body": {
+        "type": "JSON",
+        "fields": [
+          "name",
+          "intro",
+          "type",
+          "is_visible"
+        ],
+        "validated_semantics": false
+      }
+    },
+    {
+      "sdk": "group.get",
+      "method": "GET",
+      "path": "/groups/{gid}",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "group.list",
+      "method": "GET",
+      "path": "/groups",
+      "query": [
+        "token",
+        "offset",
+        "limit",
+        "type",
+        "is_promoted",
+        "is_activated",
+        "is_blocked"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "group.listGroupRoots",
+      "method": "GET",
+      "path": "/groups/list_group_roots",
+      "query": [
+        "token",
+        "offset",
+        "limit",
+        "type",
+        "is_promoted",
+        "is_activated",
+        "is_blocked"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "group.listDetail",
+      "method": "GET",
+      "path": "/groups/{gid}/attach_relation",
+      "query": [
+        "token",
+        "offset",
+        "limit",
+        "type",
+        "is_promoted",
+        "is_activated",
+        "is_blocked"
+      ],
+      "status": "conditional",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "当前返回全群组目录，不能当作单个群组详情或已加入关系；使用 group.get / user_group.get。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "group.update",
+      "method": "POST",
+      "path": "/groups/{gid}/update",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "临时群组创建返回 500，未改动现有群组配置、成员或整个 root。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "group.del",
+      "method": "DELETE",
+      "path": "/groups/{gid}",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "临时群组创建返回 500，未改动现有群组配置、成员或整个 root。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "group.setPromoted",
+      "method": "POST",
+      "path": "/groups/{gid}/set_promoted",
+      "query": [
+        "is_promoted",
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "临时群组创建返回 500，未改动现有群组配置、成员或整个 root。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "group.setAsOwner",
+      "method": "POST",
+      "path": "/groups/{gid}/users/{uid}/set_as_owner",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "临时群组创建返回 500，未改动现有群组配置、成员或整个 root。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "group_logo.set",
+      "method": "POST",
+      "path": "/groups/{gid}/logo",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "临时群组创建返回 500，未改动现有群组配置、成员或整个 root。",
+      "authentication": "account-query-token",
+      "body": {
+        "type": "multipart/form-data",
+        "file_field": "file"
+      }
+    },
+    {
+      "sdk": "group_logo.get",
+      "method": "GET",
+      "path": "/groups/{gid}/logo",
+      "query": [
+        "token",
+        "t",
+        "format",
+        "size"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "group_user.add",
+      "method": "POST",
+      "path": "/groups/{gid}/users",
+      "query": [
+        "user_id",
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "临时群组创建返回 500，未改动现有群组配置、成员或整个 root。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "group_user.get",
+      "method": "GET",
+      "path": "/groups/{gid}/users",
+      "query": [
+        "user_id",
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "GET /groups/{gid}/users?user_id=... 实际仍是分页成员列表。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "group_user.list",
+      "method": "GET",
+      "path": "/groups/{gid}/users",
+      "query": [
+        "token",
+        "offset",
+        "limit",
+        "role",
+        "is_activated",
+        "is_blocked"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "group_user.update",
+      "method": "POST",
+      "path": "/groups/{gid}/users/{uid}/update",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "临时群组创建返回 500，未改动现有群组配置、成员或整个 root。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "group_user.remove",
+      "method": "DELETE",
+      "path": "/groups/{gid}/users/{uid}",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "临时群组创建返回 500，未改动现有群组配置、成员或整个 root。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "root.get",
+      "method": "GET",
+      "path": "/roots/{rid}",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "root.getRealTime",
+      "method": "GET",
+      "path": "/roots/{rid}/real_time",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "实时 quota/used/file_count，与根空间信息同结构。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "root.setDefaultPermission",
+      "method": "POST",
+      "path": "/roots/{rid}/default_permission",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "临时群组创建返回 500，未改动现有群组配置、成员或整个 root。",
+      "authentication": "account-query-token",
+      "body": {
+        "type": "JSON",
+        "fields": [
+          "insertable_to_owner",
+          "readable_to_owner",
+          "writable_to_owner",
+          "deletable_to_owner",
+          "insertable_to_others",
+          "readable_to_others",
+          "writable_to_others",
+          "deletable_to_others"
+        ],
+        "validated_semantics": false
+      }
+    },
+    {
+      "sdk": "root.setQuota",
+      "method": "POST",
+      "path": "/roots/{rid}/quota",
+      "query": [
+        "quota",
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "临时群组创建返回 500，未改动现有群组配置、成员或整个 root。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "root.setSettings",
+      "method": "POST",
+      "path": "/roots/{rid}/settings",
+      "query": [
+        "root_id",
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "临时群组创建返回 500，未改动现有群组配置、成员或整个 root。",
+      "authentication": "account-query-token",
+      "body": {
+        "type": "JSON",
+        "fields": [
+          "tags",
+          "suffixes"
+        ],
+        "validated_semantics": false
+      }
+    },
+    {
+      "sdk": "file_by_path.put",
+      "method": "POST",
+      "path": "/roots/{rid}/files/p/{path}",
+      "query": [
+        "modified_at_millis",
+        "token",
+        "overwrite",
+        "parents"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        },
+        {
+          "method": "POST",
+          "http_status": 400,
+          "business_code": 4000500
+        }
+      ],
+      "note": "POST multipart 到 URL 编码后的父目录，file part 的 filename 是最终名字；响应 JSON 标 text/plain，Accept 需允许它。官方 <=50 MiB 使用此方式。",
+      "authentication": "account-query-token",
+      "body": {
+        "type": "multipart/form-data",
+        "file_field": "file"
+      }
+    },
+    {
+      "sdk": "file_by_path.get",
+      "method": "GET",
+      "path": "/roots/{rid}/files/p/{path}",
+      "query": [
+        "token",
+        "offset",
+        "bytes",
+        "version"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "GET 按路径下载；bytes 是长度，offset 从 0 开始；version 使用实际返回值。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "file_by_path.del",
+      "method": "DELETE",
+      "path": "/roots/{rid}/files/p/{path}",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "DELETE",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "file_by_id.upload",
+      "method": "POST",
+      "path": "/roots/{rid}/files/{mid}",
+      "query": [
+        "client_mtime",
+        "token"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 500
+        }
+      ],
+      "note": "POST multipart 按 ID 更新返回 500；使用按路径 multipart 或分块提交。",
+      "authentication": "account-query-token",
+      "body": {
+        "sample_type": "multipart/form-data",
+        "result": "HTTP 500; not a confirmed body contract"
+      }
+    },
+    {
+      "sdk": "file_by_id.get",
+      "method": "GET",
+      "path": "/roots/{rid}/files/{mid}",
+      "query": [
+        "token",
+        "version",
+        "offset",
+        "bytes"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "按 ID 下载及历史版本/切片均通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "file_by_id.getMeta",
+      "method": "GET",
+      "path": "/roots/{rid}/files/{mid}/meta",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "file_by_id.getVideoMeta",
+      "method": "GET",
+      "path": "/roots/{rid}/files/{mid}/video_meta",
+      "query": [
+        "token",
+        "version"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        },
+        {
+          "method": "GET",
+          "http_status": 500
+        }
+      ],
+      "note": "有效 H.264 MP4 返回 {code: h264}；非视频文件样本 500。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "file_by_id.getThumbnail",
+      "method": "GET",
+      "path": "/roots/{rid}/files/{mid}/thumbnail",
+      "query": [
+        "token",
+        "format",
+        "size"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "PNG 缩略图实测为 JPEG；格式以实际内容为准。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "file_by_id.listRevisions",
+      "method": "GET",
+      "path": "/roots/{rid}/files/{mid}/revisions",
+      "query": [
+        "token",
+        "offset",
+        "limit"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "version 是服务端全局编号，不是从 1 开始的列表序号。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "file_by_id.del",
+      "method": "DELETE",
+      "path": "/roots/{rid}/files/{mid}",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "DELETE",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "file_by_id.zipDownload",
+      "method": "GET",
+      "path": "/roots/{rid}/files/zip_download",
+      "query": [
+        "token",
+        "meta_id"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "固定 /roots/{rid}/files/zip_download，重复 meta_id；实测 ZIP 结构有效。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "file_by_id.preview",
+      "method": "GET",
+      "path": "/roots/{rid}/files/{mid}/preview",
+      "query": [
+        "token",
+        "version",
+        "offset",
+        "bytes"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "file_by_id.previews",
+      "method": "GET",
+      "path": "/roots/{rid}/files/{mid}/previews",
+      "query": [
+        "token",
+        "version",
+        "offset",
+        "bytes"
+      ],
+      "status": "conditional",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        },
+        {
+          "method": "GET",
+          "http_status": 500
+        }
+      ],
+      "note": "有效 MP4 返回原视频；PNG 返回 500。普通图片使用 preview/thumbnail。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "comment.create",
+      "method": "POST",
+      "path": "/roots/{rid}/files/{mid}/comments",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "JSON body {contents: 文本}，不是 query 或二进制块。",
+      "authentication": "account-query-token",
+      "body": {
+        "type": "JSON",
+        "fields": [
+          "contents"
+        ]
+      }
+    },
+    {
+      "sdk": "comment.get",
+      "method": "GET",
+      "path": "/roots/{rid}/files/{mid}/comments/{cid}",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "comment.list",
+      "method": "GET",
+      "path": "/roots/{rid}/files/{mid}/comments",
+      "query": [
+        "token",
+        "offset",
+        "limit"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "comment.del",
+      "method": "DELETE",
+      "path": "/roots/{rid}/files/{mid}/comments/{cid}",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "DELETE",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "comment.delAll",
+      "method": "DELETE",
+      "path": "/roots/{rid}/files/{mid}/comments",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "DELETE",
+          "http_status": 200
+        }
+      ],
+      "note": "仅测试文件上的全部评论删除，返回空 body；不要把删除范围扩展到其他文件。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "share.create",
+      "method": "POST",
+      "path": "/roots/{rid}/files/{mid}/shares",
+      "query": [
+        "token",
+        "password",
+        "timeout"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "timeout=Ns 实测正确；expires_at_millis 被忽略，会生成无到期时间的分享。客户端核验 expires_at，不符合时撤销刚创建的分享。网页地址用 /#/share?id=...。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "share.get",
+      "method": "GET",
+      "path": "/roots/{rid}/files/{mid}/shares/{sid}",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "share.count",
+      "method": "GET",
+      "path": "/roots/{rid}/files/{mid}/shares/count",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "share.list",
+      "method": "GET",
+      "path": "/roots/{rid}/files/{mid}/shares",
+      "query": [
+        "token",
+        "offset",
+        "limit"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "share.del",
+      "method": "DELETE",
+      "path": "/roots/{rid}/files/{mid}/shares/{sid}",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "DELETE",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "share.delAll",
+      "method": "DELETE",
+      "path": "/roots/{rid}/files/{mid}/shares",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "DELETE",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "share.getShareMeta",
+      "method": "GET",
+      "path": "/s/{sid}/meta",
+      "query": [],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "public"
+    },
+    {
+      "sdk": "share.getShareFolderMeta",
+      "method": "GET",
+      "path": "/s/{sid}/list_folder",
+      "query": [
+        "relative_path",
+        "password"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "返回数组，不是 offset/limit 分页；relative_path 是分享内路径。",
+      "authentication": "public"
+    },
+    {
+      "sdk": "share.getShareAccessToken",
+      "method": "GET",
+      "path": "/s/{sid}/access_token",
+      "query": [],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "GET，不是 POST。独立分享凭据只在内存使用，不读取/输出账号 token。",
+      "authentication": "public"
+    },
+    {
+      "sdk": "share.getShareFolderContent",
+      "method": "GET",
+      "path": "/s/{sid}/zip_download",
+      "query": [
+        "share_access_token",
+        "password",
+        "meta_id"
+      ],
+      "status": "conditional",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "至少两项返回合法 ZIP；单文件一项返回原文件，无 meta_id 返回 200 空 body。",
+      "authentication": "share-token"
+    },
+    {
+      "sdk": "share.getShareContent",
+      "method": "GET",
+      "path": "/s/{sid}",
+      "query": [
+        "token",
+        "password",
+        "version",
+        "offset",
+        "bytes"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "token 参数是分享访问 token；需要提取码时同时给 password。",
+      "authentication": "share-token"
+    },
+    {
+      "sdk": "share.previews",
+      "method": "GET",
+      "path": "/s/{sid}/previews",
+      "query": [
+        "meta_id",
+        "token",
+        "password",
+        "version",
+        "offset",
+        "bytes"
+      ],
+      "status": "conditional",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        },
+        {
+          "method": "GET",
+          "http_status": 500
+        }
+      ],
+      "note": "单文件 TXT 分享可生成有效 PDF；目录内图片样本返回 500。",
+      "authentication": "share-token"
+    },
+    {
+      "sdk": "share.transferFolder",
+      "method": "GET",
+      "path": "/s/{sid}/transfer_folder_item",
+      "query": [
+        "token",
+        "share_access_token",
+        "root_id",
+        "path",
+        "password",
+        "relative_path"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "relative_path 指分享目录内的单项，path 是目标最终路径；实测成功。",
+      "authentication": "account-and-share-token"
+    },
+    {
+      "sdk": "share.transfer",
+      "method": "GET",
+      "path": "/s/{sid}/transfer",
+      "query": [
+        "token",
+        "share_access_token",
+        "root_id",
+        "path",
+        "password"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "账号 token 与 share_access_token 分别使用；可将文件/目录复制到当前账号有写权限的目标空间。",
+      "authentication": "account-and-share-token"
+    },
+    {
+      "sdk": "share.verifyPassword",
+      "method": "POST",
+      "path": "/s/{sid}/verify_password",
+      "query": [
+        "password"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "POST password；提取码从标准输入传入。",
+      "authentication": "public"
+    },
+    {
+      "sdk": "fileop.commitChunkedUpload",
+      "method": "POST",
+      "path": "/fileops/commit_chunked_upload",
+      "query": [
+        "root_id",
+        "path",
+        "upload_id",
+        "modified_at_millis",
+        "token",
+        "parents"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "POST root_id/path/upload_id/modified_at_millis；每块确认 offset 后才提交，大小/MD5 均核对。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "fileop.copy",
+      "method": "POST",
+      "path": "/fileops/copy",
+      "query": [
+        "root_id",
+        "path",
+        "to_path",
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "fileop.copyAcrossGroup",
+      "method": "POST",
+      "path": "/fileops/copy_across_group",
+      "query": [
+        "root_id",
+        "path",
+        "to_root_id",
+        "to_path",
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "个人->已加入可写群组、群组->个人均成功并匹配 MD5；to_root_id 与 group ID 不同。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "fileop.createFolder",
+      "method": "POST",
+      "path": "/fileops/create_folder",
+      "query": [
+        "root_id",
+        "path",
+        "token",
+        "client_mtime"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "fileop.getMeta",
+      "method": "POST",
+      "path": "/fileops/get_meta",
+      "query": [
+        "root_id",
+        "path",
+        "list",
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "fileop.listFolder",
+      "method": "POST",
+      "path": "/fileops/list_folder",
+      "query": [
+        "root_id",
+        "path",
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "返回数组；常规完整列表优先 list_folder_by_page。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "fileop.listFolderByPage",
+      "method": "POST",
+      "path": "/fileops/list_folder_by_page",
+      "query": [
+        "root_id",
+        "path",
+        "token",
+        "offset",
+        "limit"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "fileop.listFiles",
+      "method": "POST",
+      "path": "/fileops/list_files",
+      "query": [
+        "root_id",
+        "token",
+        "path",
+        "file_type",
+        "time_unit",
+        "time_value",
+        "suffixes",
+        "tag",
+        "created_by",
+        "publish_state",
+        "offset",
+        "limit"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "重复 suffixes，另可按 tag/file_type/created_by/publish_state/time_unit/time_value 筛选。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "fileop.listGroupFiles",
+      "method": "POST",
+      "path": "/fileops/list_group_files",
+      "query": [
+        "token",
+        "root_id",
+        "offset",
+        "limit"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        },
+        {
+          "method": "POST",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "fileop.move",
+      "method": "POST",
+      "path": "/fileops/move",
+      "query": [
+        "root_id",
+        "path",
+        "to_path",
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "fileop.rollback",
+      "method": "POST",
+      "path": "/fileops/rollback",
+      "query": [
+        "root_id",
+        "path",
+        "to_version",
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "to_version 是已列出的真实 version；恢复后 MD5 匹配原版本。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "fileop.thunderUpload",
+      "method": "POST",
+      "path": "/fileops/thunder_upload",
+      "query": [
+        "root_id",
+        "path",
+        "bytes",
+        "client_mtime",
+        "token"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 500
+        }
+      ],
+      "note": "使用已存在的自身文件 MD5 请求返回 500；未创建目标，不作为自动上传后备。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "fileop.utimeFolder",
+      "method": "POST",
+      "path": "/fileops/utime_folder",
+      "query": [
+        "root_id",
+        "path",
+        "client_mtime",
+        "token"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 500
+        }
+      ],
+      "note": "POST 返回 500；未用于客户端功能。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "fileop.setPermission",
+      "method": "POST",
+      "path": "/fileops/set_permission",
+      "query": [
+        "root_id",
+        "path",
+        "token"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 404
+        }
+      ],
+      "note": "按前端 JSON 权限结构 POST 返回 404；不承诺修改权限。",
+      "authentication": "account-query-token",
+      "body": {
+        "type": "JSON",
+        "fields": [
+          "insertable_to_owner",
+          "readable_to_owner",
+          "writable_to_owner",
+          "deletable_to_owner",
+          "insertable_to_others",
+          "readable_to_others",
+          "writable_to_others",
+          "deletable_to_others"
+        ],
+        "validated_semantics": false
+      }
+    },
+    {
+      "sdk": "fileop.setTags",
+      "method": "POST",
+      "path": "/fileops/set_tags",
+      "query": [
+        "root_id",
+        "path",
+        "token",
+        "tags"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "重复 tags 参数；替换标签，空列表用于明确清空。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "fileop.setPublishState",
+      "method": "POST",
+      "path": "/fileops/set_publish_state",
+      "query": [
+        "root_id",
+        "path",
+        "token",
+        "publish_state"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "publish_state=true/false，实测读回状态一致。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "fileop.listPermission",
+      "method": "POST",
+      "path": "/fileops/list_permissions",
+      "query": [
+        "root_id",
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "POST 返回目录权限树，contents 不包含普通文件；文件当前账号的操作权限用 get_meta。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "fileop.groupFilesDetectionByMd5",
+      "method": "GET",
+      "path": "/fileops/group_files_detection_by_md5",
+      "query": [
+        "token"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        },
+        {
+          "method": "POST",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "chunked_upload.get",
+      "method": "POST",
+      "path": "/chunked_upload",
+      "query": [
+        "token",
+        "upload_id",
+        "offset"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "实际 POST 二进制块；默认 10 MiB；零字节建会话也通过。SDK 名称 get 不代表 GET 方法。",
+      "authentication": "account-query-token",
+      "body": {
+        "type": "binary",
+        "default_chunk_bytes": 10485760
+      }
+    },
+    {
+      "sdk": "delta.get",
+      "method": "POST",
+      "path": "/delta",
+      "query": [
+        "token",
+        "root_id",
+        "cursor_id"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        }
+      ],
+      "note": "实际 POST；reset=true 要重建同步基线，entries 不是当前文件完整清单。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "trash.get",
+      "method": "GET",
+      "path": "/roots/{rid}/trashes/{tid}",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "trash.list",
+      "method": "GET",
+      "path": "/roots/{rid}/trashes",
+      "query": [
+        "token",
+        "offset",
+        "limit"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "trash.del",
+      "method": "DELETE",
+      "path": "/roots/{rid}/trashes/{tid}",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "DELETE",
+          "http_status": 200
+        }
+      ],
+      "note": "仅永久删除本次测试条目；CLI 需要明确 --confirm-permanent。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "trash.delAll",
+      "method": "DELETE",
+      "path": "/roots/{rid}/trashes",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "会清空整个空间回收站；本轮未执行。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "trash.restore",
+      "method": "POST",
+      "path": "/roots/{rid}/trashes/{tid}/restore",
+      "query": [
+        "token",
+        "to_path"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "POST",
+          "http_status": 200
+        },
+        {
+          "method": "POST",
+          "http_status": 409,
+          "business_code": 4090500
+        }
+      ],
+      "note": "默认路径恢复成功，返回含 meta 的回收站对象；to_path 两种样本均 409，未提供替代路径 CLI。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "search.users",
+      "method": "GET",
+      "path": "/search/users",
+      "query": [
+        "query",
+        "token",
+        "group_id",
+        "role",
+        "offset",
+        "limit",
+        "is_activated"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "search.groups",
+      "method": "GET",
+      "path": "/search/groups",
+      "query": [
+        "query",
+        "token",
+        "userID",
+        "offset",
+        "limit"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "search.files",
+      "method": "GET",
+      "path": "/search/files",
+      "query": [
+        "query",
+        "token",
+        "root_id",
+        "path",
+        "created_by",
+        "suffixes",
+        "offset",
+        "limit"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "索引延迟，新文件可能查不到；ls/find 在指定目录内核实。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "search.fullTextFiles",
+      "method": "GET",
+      "path": "/search/full_text_files",
+      "query": [
+        "query",
+        "token",
+        "root_id",
+        "path",
+        "offset",
+        "limit"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "GET 分页已通过；空结果不能证明已索引全部内容。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "search.extractKeywords",
+      "method": "GET",
+      "path": "/search/extract_keywords",
+      "query": [
+        "root_id",
+        "meta_id",
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "返回关键词分页；本轮小文件关键词结果为空。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "search.listIllegalFiles",
+      "method": "GET",
+      "path": "/search/list_illegal_files",
+      "query": [
+        "token",
+        "root_id",
+        "root_type",
+        "offset",
+        "limit"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "search.setIsIllegal",
+      "method": "POST",
+      "path": "/search/{mid}/set_illegal",
+      "query": [
+        "token",
+        "root_id",
+        "is_illegal"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录；不对真实账号、其他账号、全空间回收站或系统发布内容进行写测试。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "search.topGroupsBySensitiveFilesCount",
+      "method": "GET",
+      "path": "/search/top_groups_by_sensitive_files_count",
+      "query": [
+        "token",
+        "offset",
+        "limit"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "search.updateSensitiveState",
+      "method": "GET",
+      "path": "/search/update_sensitive_state",
+      "query": [
+        "root_id",
+        "meta_id",
+        "sensitive_state",
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录；不对真实账号、其他账号、全空间回收站或系统发布内容进行写测试。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "image.get",
+      "method": "GET",
+      "path": "/img",
+      "query": [
+        "rid",
+        "mid",
+        "token"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "旧 /img 前端入口，与 /v1 不同；当前 PNG 样本 GET 404。",
+      "authentication": "account-query-token",
+      "outside_v1": true
+    },
+    {
+      "sdk": "consts.group_types",
+      "method": "GET",
+      "path": "/consts/group_types",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "consts.user_roles",
+      "method": "GET",
+      "path": "/consts/user_roles",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "consts.system_space",
+      "method": "GET",
+      "path": "/consts/system_space",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "consts.relation_roles",
+      "method": "GET",
+      "path": "/consts/relation_roles",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "statistics.realTime",
+      "method": "GET",
+      "path": "/statistics/real_time",
+      "query": [
+        "token"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "statistics.summary",
+      "method": "GET",
+      "path": "/statistics/summary",
+      "query": [
+        "token",
+        "time"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "statistics.top",
+      "method": "GET",
+      "path": "/statistics/top",
+      "query": [
+        "token",
+        "limit"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "statistics.topForRoot",
+      "method": "GET",
+      "path": "/statistics/{rid}/top",
+      "query": [
+        "token",
+        "limit"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "statistics.trend",
+      "method": "GET",
+      "path": "/statistics/trend",
+      "query": [
+        "token"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "statistics.trendBetweenDates",
+      "method": "GET",
+      "path": "/statistics/trend_between_dates",
+      "query": [
+        "token",
+        "from_date",
+        "to_date"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "statistics.realTimeTrend",
+      "method": "GET",
+      "path": "/statistics/real_time_trend",
+      "query": [
+        "token"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "statistics.rootSummary",
+      "method": "GET",
+      "path": "/statistics/{rid}/root_summary",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "statistics.fileSummary",
+      "method": "GET",
+      "path": "/statistics/{rid}/file_summary",
+      "query": [
+        "file_type",
+        "category",
+        "token",
+        "offset",
+        "limit"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "file_type=DOC / category=YEAR 样本 HTTP 200 空列表；官方 SDK 的 category 实际是 year/month/day，CLI 按该值发送。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "statistics.byteSummary",
+      "method": "GET",
+      "path": "/statistics/{rid}/byte_summary",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "返回统计列表，SDK 没有分页参数；不能承诺任意 offset/limit 有效。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "statistics.topTags",
+      "method": "GET",
+      "path": "/statistics/{rid}/top_tags",
+      "query": [
+        "token",
+        "offset",
+        "limit"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "statistics.topGroupsByAccessCount",
+      "method": "GET",
+      "path": "/statistics/top_groups_by_access_count",
+      "query": [
+        "token",
+        "limit"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "top.users",
+      "method": "GET",
+      "path": "/top/users",
+      "query": [
+        "order_by",
+        "token",
+        "offset",
+        "limit"
+      ],
+      "status": "conditional",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 400,
+          "business_code": 4000000
+        }
+      ],
+      "note": "GET 存在但 order_by 参数未找到可用枚举，样本均 400；不提供 CLI。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "top.groups",
+      "method": "GET",
+      "path": "/top/groups",
+      "query": [
+        "order_by",
+        "token",
+        "offset",
+        "limit"
+      ],
+      "status": "conditional",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 400,
+          "business_code": 4000000
+        }
+      ],
+      "note": "GET 存在但 order_by 参数未找到可用枚举，样本均 400；不提供 CLI。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "top.files",
+      "method": "GET",
+      "path": "/top/files",
+      "query": [
+        "order_by",
+        "token",
+        "offset",
+        "limit"
+      ],
+      "status": "conditional",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 400,
+          "business_code": 4000000
+        }
+      ],
+      "note": "GET 存在但 order_by 参数未找到可用枚举，样本均 400；不提供 CLI。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "hot.groups",
+      "method": null,
+      "path": null,
+      "query": [],
+      "status": "stub",
+      "evidence": [],
+      "note": "SDK 函数为空，没有 HTTP 接口实现。",
+      "authentication": "account-query-token",
+      "outside_v1": true
+    },
+    {
+      "sdk": "hot.files",
+      "method": null,
+      "path": null,
+      "query": [],
+      "status": "stub",
+      "evidence": [],
+      "note": "SDK 函数为空，没有 HTTP 接口实现。",
+      "authentication": "account-query-token",
+      "outside_v1": true
+    },
+    {
+      "sdk": "suggest.groups",
+      "method": null,
+      "path": null,
+      "query": [],
+      "status": "stub",
+      "evidence": [],
+      "note": "SDK 函数为空，没有 HTTP 接口实现。",
+      "authentication": "account-query-token",
+      "outside_v1": true
+    },
+    {
+      "sdk": "suggest.files",
+      "method": null,
+      "path": null,
+      "query": [],
+      "status": "stub",
+      "evidence": [],
+      "note": "SDK 函数为空，没有 HTTP 接口实现。",
+      "authentication": "account-query-token",
+      "outside_v1": true
+    },
+    {
+      "sdk": "notice.create",
+      "method": "POST",
+      "path": "/notices",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录；不对真实账号、其他账号、全空间回收站或系统发布内容进行写测试。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "notice.list",
+      "method": "GET",
+      "path": "/notices",
+      "query": [
+        "token",
+        "offset",
+        "limit"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "notice.get",
+      "method": "GET",
+      "path": "/notices/{notice_id}",
+      "query": [
+        "token"
+      ],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "notice.update",
+      "method": "POST",
+      "path": "/notices/{notice_id}/update",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录；不对真实账号、其他账号、全空间回收站或系统发布内容进行写测试。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "notice.del",
+      "method": "DELETE",
+      "path": "/notices/{notice_id}",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录；不对真实账号、其他账号、全空间回收站或系统发布内容进行写测试。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "client.put",
+      "method": "POST",
+      "path": "/clients",
+      "query": [
+        "name",
+        "platform",
+        "version",
+        "modified_at_millis",
+        "token",
+        "publish_state"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录；不对真实账号、其他账号、全空间回收站或系统发布内容进行写测试。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "client.get",
+      "method": "GET",
+      "path": "/clients/{client_id}",
+      "query": [
+        "token"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "当前客户端下载目录里的一个实际 ID 样本 GET 404；不等同于所有客户端资源不可用。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "client.setPublishState",
+      "method": "POST",
+      "path": "/clients/{client_id}/set_publish_state",
+      "query": [
+        "publish_state",
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录；不对真实账号、其他账号、全空间回收站或系统发布内容进行写测试。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "client.list",
+      "method": "GET",
+      "path": "/clients",
+      "query": [
+        "token",
+        "offset",
+        "limit"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "client.del",
+      "method": "DELETE",
+      "path": "/clients/{client_id}",
+      "query": [
+        "token"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录；不对真实账号、其他账号、全空间回收站或系统发布内容进行写测试。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "client.listDistinctClients",
+      "method": "GET",
+      "path": "/clients/list_distinct_clients",
+      "query": [],
+      "status": "available",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "真实接口请求通过。",
+      "authentication": "public"
+    },
+    {
+      "sdk": "sso.normal",
+      "method": "GET",
+      "path": "/sso",
+      "query": [
+        "sso_type",
+        "link_name"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录参数；本轮不执行密码、认证票据、改密或会话注销。",
+      "authentication": "user-completed-school-authentication"
+    },
+    {
+      "sdk": "sso.wisedu",
+      "method": "GET",
+      "path": "/sso",
+      "query": [
+        "sso_type",
+        "ticket",
+        "link_name"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录参数；本轮不执行密码、认证票据、改密或会话注销。",
+      "authentication": "user-completed-school-authentication"
+    },
+    {
+      "sdk": "qywx.getTicket",
+      "method": "GET",
+      "path": "/qywx_oauth",
+      "query": [
+        "client",
+        "type"
+      ],
+      "status": "restricted",
+      "evidence": [],
+      "note": "从前端记录参数；本轮不执行密码、认证票据、改密或会话注销。",
+      "authentication": "user-completed-school-authentication",
+      "outside_v1": true
+    },
+    {
+      "sdk": "video.player",
+      "method": "GET",
+      "path": "/video",
+      "query": [
+        "url"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token",
+      "outside_v1": true
+    },
+    {
+      "sdk": "doc.convert",
+      "method": "GET",
+      "path": "/doc/",
+      "query": [
+        "url"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token",
+      "outside_v1": true
+    },
+    {
+      "sdk": "ppt.convert",
+      "method": "GET",
+      "path": "/ppt/",
+      "query": [
+        "url"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token",
+      "outside_v1": true
+    },
+    {
+      "sdk": "xls.convert",
+      "method": "GET",
+      "path": "/xls/",
+      "query": [
+        "url"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token",
+      "outside_v1": true
+    },
+    {
+      "sdk": "pdf.url",
+      "method": "GET",
+      "path": "/roots/{rid}/files/{mid}/pdf_preview",
+      "query": [
+        "token",
+        "version",
+        "offset",
+        "bytes"
+      ],
+      "status": "conditional",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 200
+        }
+      ],
+      "note": "TXT 返回原文却标 application/pdf，不能只凭 Content-Type 判断已转换。",
+      "authentication": "account-query-token"
+    },
+    {
+      "sdk": "pdf.convert",
+      "method": "GET",
+      "path": "/pdf/",
+      "query": [
+        "url"
+      ],
+      "status": "unavailable",
+      "evidence": [
+        {
+          "method": "GET",
+          "http_status": 404
+        }
+      ],
+      "note": "本轮按下列方法/参数请求未通过；状态不证明所有方法或其他资源均不可用。",
+      "authentication": "account-query-token",
+      "outside_v1": true
+    }
+  ]
+}

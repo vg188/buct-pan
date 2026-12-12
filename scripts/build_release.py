@@ -18,7 +18,7 @@ REPOSITORY = "https://github.com/vg188/buct-pan"
 HOMEPAGE = "https://h.yourba.top/buct-pan/"
 SKILL_FILES = (
     "SKILL.md", "agents/openai.yaml", "scripts/pan.py", "scripts/test_pan.py",
-    "references/auth.md", "references/api.md", "references/live-check.md",
+    "references/auth.md", "references/api.md", "references/live-check.md", "references/endpoints.json",
 )
 SITE_FILES = ("index.html", "site.css", "site.js", "assets/cli-preview.png")
 
