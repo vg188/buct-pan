@@ -57,7 +57,7 @@ python -B scripts/pan.py rollback '/资料/报告.pdf' --version VERSION_FROM_LI
 
 默认 `--upload-mode auto` 对齐实际网页：**50 MiB 及以下用 multipart POST，更大文件用 10 MiB 分块 + commit**。零字节文件两种方式都已验证。multipart 流式发送并允许服务端的 `text/plain` JSON 响应；不要改成直接 PUT。`--upload-mode chunked` 可用于明确要求的分块/续传，`--chunk-mib` 可调小。
 
-`--timeout` 默认 60 秒，`--transfer-timeout` 默认 300 秒；它们控制请求的 socket 等待，后者用于上传块、提交及下载，不是整个文件的总时长。每块核对服务器 upload ID/offset，提交后核对大小和 MD5。
+`--timeout` 默认 60 秒，`--transfer-timeout` 默认 300 秒；它们控制请求的 socket 等待，后者用于上传块、提交及下载，不是整个文件的总时长。每块核对服务器 upload ID/offset，提交后核对大小和 MD5。大包的服务器 `md5` 字段可能是存储路径；这时脚本固定已提交的 version，按 32 MiB 范围流式下载全部内容，计算 MD5 和 SHA-256，确认 MD5 与本地一致后才返回成功。校验下载增加一次完整读取的流量，单个范围最多重试 2 次；失败保留已提交文件，不自动覆盖或重新提交。
 
 上传/下载默认保护同名目标，用户任务已包含覆盖时才传 `--overwrite`。上传覆盖会产生版本，`version` 是服务端编号，不能用列表序号或假设从 1 开始。
 
@@ -65,7 +65,7 @@ python -B scripts/pan.py rollback '/资料/报告.pdf' --version VERSION_FROM_LI
 
 不要在失败后直接跳过该块，也不要把大包改成整包 multipart；约 1.7 GiB 样本的后者已被 HTTP 413 拒绝。`/chunked_upload` 会将 multipart 边界也写入文件，不能用 multipart 包装分块。恢复仍生成原格式的完整文件，不生成 Base64 或需要拼接的远端分卷。
 
-上传错误保留 `phase/upload_id/confirmed_offset/chunk_attempt/timeout_seconds/network_error` 和脱敏响应摘要。分块阶段失败时，可用**同一未改变的源文件**、原 ID 和最后确认的 `--offset N` 重新发送失败范围；不能混用其他文件或上传会话。GET 上传状态实测 404，空 POST 会改变 offset，均不能用作状态查询。提交或 multipart 响应中断时，脚本只读取一次目标元数据，大小、MD5 及新版本能证明成功才返回 `upload_reconciled=true`，否则停止。协议细节见 [API 说明](references/api.md)。
+上传错误保留 `phase/upload_id/confirmed_offset/chunk_attempt/timeout_seconds/network_error` 和脱敏响应摘要。分块阶段失败时，可用**同一未改变的源文件**、原 ID 和最后确认的 `--offset N` 重新发送失败范围；不能混用其他文件或上传会话。GET 上传状态实测 404，空 POST 会改变 offset，均不能用作状态查询。提交或 multipart 响应中断时，脚本只读取一次目标元数据，结合有效 MD5 或固定版本的完整下载，大小、内容及新版本能证明成功才返回 `upload_reconciled=true`，否则停止。下载核验成功另返回 `upload_verified_by=download`、`verified_md5/verified_sha256/verification_bytes`；服务器原 `md5` 字段保留原值。协议细节见 [API 说明](references/api.md)。
 
 ## 群组文件与跨空间复制
 

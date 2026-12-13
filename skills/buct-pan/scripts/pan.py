@@ -11,6 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import secrets
@@ -29,6 +30,8 @@ MULTIPART_LIMIT = 50 * 1024 * 1024
 CHUNK_SIZE = 10 * 1024 * 1024
 CHUNK_RETRIES = 2
 CHUNK_ADAPTIVE_REQUESTS = 512
+VERIFY_RANGE_SIZE = 32 * 1024 * 1024
+VERIFY_RETRIES = 2
 
 
 class PanError(Exception):
@@ -533,6 +536,58 @@ class Pan:
             temporary.unlink(missing_ok=True)
         return {"output": str(destination), "bytes": received, "md5": digest.hexdigest()}
 
+    def _verify_download(self, path, size, md5, version):
+        """Hash the committed version when the server's md5 field is a storage locator."""
+        route = self.root_url("/files/p" + parse.quote(path, safe="/"))
+        digest, sha256, offset = hashlib.md5(), hashlib.sha256(), 0
+        while offset < size:
+            count = min(VERIFY_RANGE_SIZE, size - offset)
+            for attempt in range(VERIFY_RETRIES + 1):
+                next_digest, next_sha256, received = digest.copy(), sha256.copy(), 0
+                try:
+                    with self._open("GET", route, {"offset": offset, "bytes": count, "version": version},
+                                    timeout=self.transfer_timeout) as response:
+                        expected = response.headers.get("Content-Length")
+                        if expected is not None and expected != str(count):
+                            raise PanError("校验下载的 Content-Length 与所请求范围不一致。",
+                                           details={"failure_stage": "verification_range"})
+                        while True:
+                            block = response.read(min(1024 * 1024, count - received + 1))
+                            if not block:
+                                break
+                            received += len(block)
+                            if received > count:
+                                break
+                            next_digest.update(block)
+                            next_sha256.update(block)
+                        if received != count:
+                            raise PanError("校验下载的实际长度与所请求范围不一致。",
+                                           details={"failure_stage": "verification_range"})
+                except (OSError, http.client.HTTPException) as exc:
+                    failure = PanError("已提交文件的校验下载中断；勿重新提交或覆盖。",
+                                       details={"failure_stage": "response", "network_error": type(exc).__name__,
+                                                "network_message": redact(str(exc), self.request_secrets)})
+                except PanError as exc:
+                    failure = exc
+                else:
+                    digest, sha256 = next_digest, next_sha256
+                    offset += received
+                    break
+                details = failure.details or {}
+                failure.details = {**details, "verification_offset": offset, "verification_bytes": received,
+                                   "verification_range_bytes": count, "verification_attempt": attempt + 1,
+                                   "timeout_seconds": self.transfer_timeout}
+                transient = failure.status in {500, 502, 503, 504} or (
+                    failure.status is None and details.get("failure_stage") in {"request", "response", "verification_range"})
+                if attempt == VERIFY_RETRIES or not transient:
+                    raise failure
+                time.sleep(min(2 ** attempt, 5))
+        if digest.hexdigest() != md5:
+            raise PanError("已提交文件下载后的 MD5 与本地内容不一致；检查目标文件，勿自动覆盖重传。",
+                           details={"verification_offset": offset, "verified_md5": digest.hexdigest()})
+        return {"upload_verified_by": "download", "verified_md5": digest.hexdigest(),
+                "verified_sha256": sha256.hexdigest(), "verification_bytes": offset}
+
     def _verify_upload(self, committed, path, size, md5):
         if (not isinstance(committed, dict) or not committed.get("id")
             or not isinstance(committed.get("size"), dict)
@@ -540,11 +595,26 @@ class Pan:
             or not isinstance(committed.get("md5"), str) or not committed["md5"]):
             raise PanError("服务器没有返回可核验的文件 ID、大小和 MD5；先核对目标文件。",
                            details={"phase": "committed", "path": path, "result_uncertain": True})
-        if committed.get("md5") and committed["md5"].lower() != md5:
-            raise PanError("提交已返回，但文件 MD5 与本地内容不一致；检查已提交文件，勿自动覆盖重传。",
-                           details={"phase": "committed", "path": path, "meta_id": committed.get("id")})
-        if isinstance(committed.get("size"), dict) and committed["size"].get("bytes") != size:
+        if committed["size"]["bytes"] != size:
             raise PanError("提交已返回，但文件大小与本地源不一致；检查已提交文件。",
+                           details={"phase": "committed", "path": path, "meta_id": committed.get("id")})
+        if not re.fullmatch(r"[0-9a-fA-F]{32}", committed["md5"]):
+            version = committed.get("version")
+            if (isinstance(version, bool) or not isinstance(version, (int, str))
+                or not str(version).isdecimal() or int(version) <= 0):
+                raise PanError("服务器没有提供有效 MD5 或可固定的文件版本；无法完成校验。",
+                               details={"phase": "committed", "path": path, "meta_id": committed.get("id"),
+                                        "result_uncertain": True})
+            try:
+                verification = self._verify_download(path, size, md5, version)
+            except PanError as exc:
+                exc.details = {**(exc.details or {}), "phase": "committed", "path": path,
+                               "meta_id": committed.get("id"), "upload_verified_by": "download",
+                               "result_uncertain": True}
+                raise
+            return {**committed, **verification}
+        if committed["md5"].lower() != md5:
+            raise PanError("提交已返回，但文件 MD5 与本地内容不一致；检查已提交文件，勿自动覆盖重传。",
                            details={"phase": "committed", "path": path, "meta_id": committed.get("id")})
         return committed
 
@@ -556,7 +626,8 @@ class Pan:
         actual_size = current.get("size") if isinstance(current, dict) else None
         actual_md5 = current.get("md5") if isinstance(current, dict) else None
         if (isinstance(actual_size, dict) and actual_size.get("bytes") == size
-            and isinstance(actual_md5, str) and actual_md5.lower() == md5
+            and isinstance(actual_md5, str) and actual_md5
+            and (actual_md5.lower() == md5 or not re.fullmatch(r"[0-9a-fA-F]{32}", actual_md5))
             and (previous is None or (current.get("version") is not None and previous.get("version") is not None
                                       and current["version"] != previous["version"]))):
             return {**current, "upload_reconciled": True}

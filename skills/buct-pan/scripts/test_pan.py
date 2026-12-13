@@ -797,6 +797,134 @@ class MultipartTests(unittest.TestCase):
         self.assertEqual([call[2]["offset"] for call in server.calls if call[1] == "/chunked_upload"], [0, 2, 4])
 
 
+class UploadChecksumTests(unittest.TestCase):
+    @staticmethod
+    def metadata(payload, *, version=17):
+        return {"id": "file", "size": {"bytes": len(payload)}, "version": version,
+                "md5": "/2026/12/13/10/fixture-storage-locator"}
+
+    def upload(self, opener, payload, **options):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "input.bin"
+            source.write_bytes(payload)
+            return pan.Pan(SESSION, opener=opener).upload(source, "/result.bin", **options)
+
+    def test_storage_locator_uses_exact_download_ranges_of_the_committed_version(self):
+        payload = b"a+b%&\0\xffXYZ"
+        metadata = self.metadata(payload)
+        opener = Opener(http_error(404, {}), {"id": "upload", "offset": len(payload)}, metadata,
+                        *(Response(raw=payload[i:i + 4], length=len(payload[i:i + 4]))
+                          for i in range(0, len(payload), 4)))
+        with patch("pan.VERIFY_RANGE_SIZE", 4):
+            result = self.upload(opener, payload, mode="chunked")
+        self.assertEqual(result["md5"], metadata["md5"])
+        self.assertEqual(result["upload_verified_by"], "download")
+        self.assertEqual(result["verified_md5"], pan.hashlib.md5(payload).hexdigest())
+        self.assertEqual(result["verified_sha256"], pan.hashlib.sha256(payload).hexdigest())
+        self.assertEqual(result["verification_bytes"], len(payload))
+        downloads = [req for req in opener.requests if req.method == "GET"]
+        self.assertEqual(len(downloads), 3)
+        self.assertEqual([parse.parse_qs(parse.urlsplit(req.full_url).query)["offset"] for req in downloads],
+                         [["0"], ["4"], ["8"]])
+        self.assertTrue(all(parse.parse_qs(parse.urlsplit(req.full_url).query)["version"] == ["17"]
+                            for req in downloads))
+
+    def test_locator_fallback_also_verifies_multipart_without_reposting(self):
+        payload = b"uploaded bytes"
+        opener = MultipartOpener(http_error(404, {}), self.metadata(payload), Response(raw=payload))
+        result = self.upload(opener, payload)
+        self.assertEqual(result["verified_md5"], pan.hashlib.md5(payload).hexdigest())
+        self.assertEqual(len(opener.bodies), 1)
+        self.assertEqual([req.method for req in opener.requests], ["POST", "POST", "GET"])
+
+    def test_same_size_corrupted_download_is_a_committed_failure(self):
+        payload = b"abcdef"
+        opener = Opener(http_error(404, {}), {"id": "upload", "offset": 6}, self.metadata(payload),
+                        Response(raw=b"abcxef", length=6))
+        with self.assertRaises(pan.PanError) as caught:
+            self.upload(opener, payload, mode="chunked")
+        self.assertEqual(caught.exception.details["phase"], "committed")
+        self.assertEqual(caught.exception.details["verification_offset"], 6)
+        self.assertEqual(sum("commit_chunked_upload" in req.full_url for req in opener.requests), 1)
+
+    def test_interrupted_download_retries_the_range_without_hashing_partial_bytes_twice(self):
+        class Interrupted(Response):
+            def read(self, size=-1):
+                if self.buffer.tell():
+                    raise ConnectionResetError("fixture " + TOKEN)
+                return self.buffer.read(2)
+        payload = b"abcdef"
+        opener = Opener(http_error(404, {}), {"id": "upload", "offset": 6}, self.metadata(payload),
+                        Interrupted(raw=payload), Response(raw=payload, length=6))
+        with patch("pan.time.sleep"):
+            result = self.upload(opener, payload, mode="chunked")
+        self.assertEqual(result["verified_md5"], pan.hashlib.md5(payload).hexdigest())
+        self.assertEqual(opener.requests[-2].full_url, opener.requests[-1].full_url)
+        self.assertEqual([req.method for req in opener.requests[-2:]], ["GET", "GET"])
+
+    def test_short_download_stops_after_bounded_read_only_retries(self):
+        payload = b"abcdef"
+        opener = Opener(http_error(404, {}), {"id": "upload", "offset": 6}, self.metadata(payload),
+                        *(Response(raw=b"ab") for _ in range(3)))
+        with patch("pan.time.sleep"), self.assertRaises(pan.PanError) as caught:
+            self.upload(opener, payload, mode="chunked")
+        self.assertEqual(caught.exception.details["phase"], "committed")
+        self.assertEqual(caught.exception.details["verification_attempt"], 3)
+        self.assertEqual(caught.exception.details["verification_offset"], 0)
+        self.assertEqual(sum(req.method == "GET" for req in opener.requests), 3)
+        self.assertEqual(sum("commit_chunked_upload" in req.full_url for req in opener.requests), 1)
+
+    def test_download_refusal_stops_without_retrying_or_reposting(self):
+        payload = b"abcdef"
+        opener = Opener(http_error(404, {}), {"id": "upload", "offset": 6}, self.metadata(payload),
+                        http_error(403, {"message": "fixture denied " + TOKEN}))
+        with self.assertRaises(pan.PanError) as caught:
+            self.upload(opener, payload, mode="chunked")
+        self.assertEqual(caught.exception.status, 403)
+        self.assertEqual(caught.exception.details["phase"], "committed")
+        self.assertEqual(sum(req.method == "GET" for req in opener.requests), 1)
+        self.assertNotIn(TOKEN, str(caught.exception) + json.dumps(caught.exception.details))
+
+    def test_valid_but_wrong_metadata_md5_stops_before_download(self):
+        payload = b"abcdef"
+        metadata = self.metadata(payload)
+        metadata["md5"] = "0" * 32
+        opener = Opener(http_error(404, {}), {"id": "upload", "offset": 6}, metadata)
+        with self.assertRaises(pan.PanError):
+            self.upload(opener, payload, mode="chunked")
+        self.assertFalse(any(req.method == "GET" for req in opener.requests))
+
+    def test_locator_with_wrong_size_or_missing_version_cannot_confirm_upload(self):
+        payload = b"abcdef"
+        for invalid in ({"size": {"bytes": 7}}, {"version": None}, {"version": True}):
+            with self.subTest(invalid=invalid):
+                metadata = {**self.metadata(payload), **invalid}
+                opener = Opener(http_error(404, {}), {"id": "upload", "offset": 6}, metadata)
+                with self.assertRaises(pan.PanError):
+                    self.upload(opener, payload, mode="chunked")
+                self.assertFalse(any(req.method == "GET" for req in opener.requests))
+
+    def test_lost_commit_reply_reads_meta_once_and_verifies_the_download_once(self):
+        payload = b"abcdef"
+        opener = Opener(http_error(404, {}), {"id": "upload", "offset": 6}, error.URLError("fixture reset"),
+                        self.metadata(payload), Response(raw=payload, length=6))
+        result = self.upload(opener, payload, mode="chunked")
+        self.assertTrue(result["upload_reconciled"])
+        self.assertEqual(result["verified_md5"], pan.hashlib.md5(payload).hexdigest())
+        self.assertEqual(sum("commit_chunked_upload" in req.full_url for req in opener.requests), 1)
+        self.assertEqual(sum(req.method == "GET" for req in opener.requests), 1)
+        self.assertEqual(sum("get_meta" in req.full_url for req in opener.requests), 2)
+
+    def test_unchanged_overwrite_version_cannot_be_reconciled_by_downloading(self):
+        payload = b"abcdef"
+        metadata = self.metadata(payload)
+        opener = Opener(metadata, {"id": "upload", "offset": 6}, error.URLError("fixture reset"), metadata)
+        with self.assertRaises(pan.PanError) as caught:
+            self.upload(opener, payload, mode="chunked", overwrite=True)
+        self.assertEqual(caught.exception.details["phase"], "commit")
+        self.assertFalse(any(req.method == "GET" for req in opener.requests))
+
+
 class AddedApiTests(unittest.TestCase):
     def test_comment_body_uses_utf8_json(self):
         opener = Opener({"id": "file"}, {"id": "comment", "contents": "中文评论"})

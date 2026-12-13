@@ -113,9 +113,13 @@ SDK 中 `chunked_upload.get` 是 URL 构造器名，真实 HTTP 方法是 **POST
 
 只有分块阶段、同一 ID 和未改变的原文件，才能用最后确认的 offset 恢复失败范围；这是原位覆盖相同字节，不是相信服务器仍停留在旧 offset。GET `/chunked_upload?upload_id=…` 实测 404；省略 offset 的空 POST 返回 offset=0，会改变上传状态，不能作为查询。首块 ID 丢失时停止，不猜 ID。
 
-multipart 或 commit 的响应中断后，脚本只读取一次目标 meta：大小/MD5 匹配，且覆盖时 version 比上传前变化，才认定成功并标 `upload_reconciled=true`。同内容的旧版本不构成新提交的证据。未确认则报告不确定结果，不再次提交/覆盖。
+multipart 或 commit 的响应中断后，脚本只读取一次目标 meta：大小/内容匹配，且覆盖时 version 比上传前变化，才认定成功并标 `upload_reconciled=true`。内容通过有效 MD5 或下述固定版本下载核验。同内容的旧版本不构成新提交的证据。未确认则报告不确定结果，不再次提交/覆盖。
 
-提交响应必须含文件 ID、大小和 MD5；缺失时不能返回成功。HTTP 200 中的七位数字业务错误码也会按其 HTTP 前缀识别为错误，避免把 `code=5000000` 当作文件对象；`video_meta` 的 `code=h264` 仍是正常编码信息。
+提交响应必须含文件 ID、大小和非空 `md5` 字段；缺失时不能返回成功。`md5` 只有满足 32 位十六进制格式才是摘要。实测约 1.71 GiB 归档的字段返回 `/年/月/日/小时/存储对象`，虽然文件的完整下载与源文件逐字节一致，也不能直接把该字段与本地 MD5 比较。
+
+非摘要字段触发完整下载核验：必须有有效的已提交 version；每次 GET `/roots/{rid}/files/p{path}` 带同一 version、绝对 offset 和最多 32 MiB 的 bytes，按 1 MiB 流式读取并核对范围长度，计算整个版本的 MD5 与 SHA-256。单个读取范围对中断和 500/502/503/504 最多重试 2 次，失败尝试的部分摘要不会累积。下载的 MD5 必须与本地一致，才返回 `upload_verified_by=download`、`verified_md5`、`verified_sha256`、`verification_bytes`，元数据 `md5` 保留服务器原值。缺少 version、真实摘要不匹配、下载大小/摘要不符或读取明确拒绝均停止；错误为 `phase=committed`，绝不通过重写掩盖问题。此核验增加一份完整文件的下载流量。
+
+HTTP 200 中的七位数字业务错误码也会按其 HTTP 前缀识别为错误，避免把 `code=5000000` 当作文件对象；`video_meta` 的 `code=h264` 仍是正常编码信息。
 
 ## 移动、跨空间复制、版本和标签
 
