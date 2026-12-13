@@ -1011,6 +1011,7 @@ class TransferManager:
         result = {"task_id": task["id"], "entries": results, "errors": errors,
                   "completed": len(results), "total": len(items), "success": not errors and len(results) == len(items)}
         status = "completed" if result["success"] else "cancelled" if self.store.cancelled(task["id"]) else "interrupted"
+        result["transfer_status"] = status
         self.checkpoint(task, status=status, phase="complete" if result["success"] else "queue",
                         result=result)
         if not result["success"]:

@@ -1,136 +1,94 @@
 # 北化云盘 Skill
 
-让 agent 使用北京化工大学内部网盘：查找资料、传输文件、管理约 2T 的群组空间、分享和回收站。需要登录时，打开学校页面由你完成认证，再由本机脚本读取会话。
+让 agent 管理北京化工大学网盘中的个人与群组文件：查找资料、上传下载文件或目录、恢复中断传输、核验内容、分享、处理版本和回收站。
 
 - 产品页：<https://h.yourba.top/buct-pan/>
-- 发布与更新：<https://github.com/vg188/buct-pan/releases>
+- 官方下载与更新：<https://github.com/vg188/buct-pan/releases>
 - Skill 入口：[skills/buct-pan/SKILL.md](skills/buct-pan/SKILL.md)
 
-本项目由个人维护，学校网盘服务由学校提供。网盘接口需要校园网或学校 VPN。
+项目由个人维护；学校网盘服务由学校提供。业务接口需要校园网或学校 VPN。
 
 ## 安装
 
 在 Codex 中发送：
 
 ```text
-请从 GitHub 仓库 vg188/buct-pan 安装 skills/buct-pan 这个 skill，并告诉我如何调用 $buct-pan。
+从 GitHub 仓库 vg188/buct-pan 安装 skills/buct-pan，并告诉我如何调用 $buct-pan。
 ```
 
-也可以下载最新发布的 `buct-pan.zip`，解压后将整个 `buct-pan` 文件夹放入 `$CODEX_HOME/skills`；未设置 `CODEX_HOME` 时，Windows 的默认位置是 `%USERPROFILE%\.codex\skills`。包里包含 `SKILL.md`、脚本、接口说明与验证记录。
+也可以下载官方 `buct-pan.zip`，核对同一发布中的 `SHA256SUMS.txt` 和 `release.json`，将完整的 `buct-pan` 文件夹放到 `$CODEX_HOME/skills`；未设置时，Windows 默认是 `%USERPROFILE%\.codex\skills`。GitHub 目录安装和 ZIP 安装都包含独立版本文件及全部运行资源。
 
-Python 3.11 及以上；浏览器认证需要 Python Playwright 与本机 Edge/Chrome：
+文件与 API 操作使用 Python 3.11 及以上的标准库。浏览器认证另需本机 Edge/Chrome 和已验证的 Playwright；从技能目录安装可选认证依赖：
 
 ```powershell
-python -m pip install playwright
+python -m pip install -r requirements-auth.txt
+python -B scripts/pan.py --version
+python -B scripts/pan.py doctor
 ```
 
-已有本机浏览器时，无需另下载 Playwright Chromium。安装完成后，下一轮对话可以使用 `$buct-pan`。
+已有本机浏览器无需另下载 Chromium。安装后可在下一轮对话使用 `$buct-pan`。版本、帮助和接口清单可离线读取。
 
 ## 使用
 
 ```text
-用 $buct-pan 列出我学校网盘的全部文件。
-用 $buct-pan 查找“实验报告”，范围是我的 /资料 目录。
-用 $buct-pan 把这个文件上传到 /资料/实验报告.pdf，需要登录时让我在浏览器里认证。
+用 $buct-pan 列出我的学校网盘文件。
+用 $buct-pan 在 /资料 中查找实验报告。
+用 $buct-pan 把这个实验目录上传到项目资料群组的 /资料/实验目录。
+用 $buct-pan 恢复刚才中断的传输，并核验结果。
 ```
 
-直接调用客户端时，将脚本路径换成安装位置；以下命令从仓库根目录执行：
+认证缺失或过期时，脚本打开可见的学校页面，由用户完成认证，再验证会话并继续。账号、密码、验证码和 token 不需要发到聊天。Windows 会话缓存由当前用户的 DPAPI 保护，浏览器使用专用 profile；其他平台的边界见 [认证说明](skills/buct-pan/references/auth.md)。
+
+从仓库根目录直接调用客户端：
 
 ```powershell
-python -B skills/buct-pan/scripts/pan.py auth
-python -B skills/buct-pan/scripts/pan.py ls / --all
+python -B skills/buct-pan/scripts/pan.py --version
 python -B skills/buct-pan/scripts/pan.py groups --all
 python -B skills/buct-pan/scripts/pan.py --group '项目资料' space
-python -B skills/buct-pan/scripts/pan.py --group '项目资料' ls / --all
-python -B skills/buct-pan/scripts/pan.py --help
-```
-
-token 不通过命令参数传入，不打包到发布文件。Windows 缓存位于 `%LOCALAPPDATA%\Codex\buct-pan`，由当前用户的 DPAPI 加密；专用浏览器使用同目录下的独立 profile。认证缺失或过期会打开浏览器等待用户完成学校认证。详情见 [认证说明](skills/buct-pan/references/auth.md)。
-
-上传和下载支持文件及整个目录，保留相对路径、空目录和零字节文件。**大包按文件大小分别选择上传和读取并发**：上传 1 GiB 起使用 64 路、2 GiB 起 128 路，高并发自动使用 2 MiB 分块；下载和上传后的完整读取核验自动使用最多 8 路。已完整消费的网络连接和严格验证的 TLS context 会复用。上传默认创建父目录，自动选择 multipart 或分块、处理有限重试与范围细分、核验完整性；下载固定文件 ID 和版本、保存确认进度并原子发布。两者默认保护同名目标，明确要覆盖时使用 `--overwrite`。
-
-中断后重跑原命令即可继续，无需提供 upload ID 或 offset。任务按账号隔离并保存在本机；`transfers/transfer/resume/cancel` 用于查看、恢复和取消，已完成的文件与已确认的上传范围会复用。提交响应丢失时只读验证，不盲目重发。进度包含速度和预计剩余时间，写到 stderr，stdout 保持最终 JSON。
-
-```powershell
 python -B skills/buct-pan/scripts/pan.py upload 'E:\work\实验目录' '/资料/实验目录'
 python -B skills/buct-pan/scripts/pan.py download '/资料/实验目录' --output 'E:\work\下载目录'
 python -B skills/buct-pan/scripts/pan.py transfers
 python -B skills/buct-pan/scripts/pan.py resume TASK_ID
-python -B skills/buct-pan/scripts/pan.py resume TASK_ID --workers 1
 python -B skills/buct-pan/scripts/pan.py verify '/资料/数据.zip' --source 'E:\work\数据.zip'
-python -B skills/buct-pan/scripts/pan.py doctor --online
 ```
 
-`upload/download/download-id/verify` 和 `resume` 可用 `--workers 1–128` 调整并发；`1` 为顺序传输。默认设置即可用于 1–2 GiB 及更大文件，实际提速受校园网/VPN与服务端带宽限制。普通请求等待默认 60 秒，传输等待默认 300 秒，可用全局 `--timeout/--transfer-timeout` 调整。服务器只返回存储定位符时，上传完整读取已提交版本核验 MD5/SHA-256；未知原始摘要的下载如实报告大小、版本和实际摘要。策略与恢复边界见 [传输说明](skills/buct-pan/references/transfers.md)，端点与实测记录见 [API 说明](skills/buct-pan/references/api.md) 和 [验证记录](skills/buct-pan/references/live-check.md)。
+默认个人空间。群组用全局 `--group` 从已加入群组中精确选择；目录可见不代表有写权限。列表用 `--all` 获取完整分页，容量以目标空间的实时结果为准；已加入群组实测约 2T，由成员共用。
 
-## 群组文件与约 2T 空间
+上传和下载保留目录结构、空目录与零字节文件，自动保存确认进度。中断后重跑原命令或 `resume TASK_ID`，无需提供上传 ID 或 offset。上传默认创建父目录，两者保护同名目标；明确需要覆盖才加 `--overwrite`。结果不确定时只读核对，内容与版本不一致会停止。
 
-群组空间与个人空间使用不同 root ID。先用 `groups --all` 查已加入群组，再用 `--group '完整群组名'` 选择目标；脚本精确匹配名称、群组 ID 或 root ID，遇到同名群组会要求明确选择。实际容量用该群组的 `space` 查询，约 2T 的配额由成员共享。
+## 能力与边界
 
-```powershell
-python -B skills/buct-pan/scripts/pan.py --group '项目资料' space
-python -B skills/buct-pan/scripts/pan.py --group '项目资料' upload 'E:\work\实验数据.zip' '/共享资料/实验数据.zip' --parents
-python -B skills/buct-pan/scripts/pan.py --group '项目资料' download '/共享资料/实验数据.zip' --output 'E:\work\实验数据.zip'
-python -B skills/buct-pan/scripts/pan.py --group '项目资料' find '实验数据' --path '/共享资料'
-python -B skills/buct-pan/scripts/pan.py cp '/资料/报告.pdf' '/共享资料/报告.pdf' --to-group '项目资料'
-```
+| 任务 | 用法与说明 |
+|---|---|
+| 查找、筛选、权限 | `ls/files/search/find/meta`，索引延迟后在指定目录核实 |
+| 文件与目录传输 | `upload/download/download-id`，自动策略、版本固定、恢复及内容核验 |
+| 空间与群组 | `space/groups`、全局 `--group`，按当前账号权限操作 |
+| 路径、复制、版本 | `mkdir/mv/cp/versions/rollback`，支持复制到可写群组 |
+| 分享与匿名读取 | `share/unshare/share-*`，有效期核验和独立分享凭据 |
+| 回收站 | `rm/trash/restore`，永久删除只按明确要求的条目执行 |
+| 增强功能 | 评论、标签、文件发布状态、预览和多文件打包 |
 
-将示例群组名称替换为实际名称。目录、分享、回收站和历史版本命令同样可以使用 `--group`；也可通过 `--root-id` 显式选择，两种参数互斥。下载、上传、覆盖和删除各自需要对应权限，加入群组不等于拥有全部文件的写权限。
+常用参数见 [命令速查](skills/buct-pan/references/commands.md)，特殊协议见 [API 说明](skills/buct-pan/references/api.md)。完整网页 SDK 清单含 167 个定义，逐项标注 available/conditional/unavailable/restricted/stub；源码中存在不等于当前账号可用。未验证的密码、SSO、成员管理和整空间写接口不会作为自动后备。
 
-## 接口覆盖与增强命令
+业务 stdout 为最终 JSON，进度写到 stderr；`--quiet` 可隐藏进度。`--help/--version` 输出文本。传输只有完成实际校验才报告成功：有效服务端 MD5 与源比较，存储定位符则固定版本全量回读。未知源摘要的下载只报告实际摘要、大小与版本。
 
-当前网页 SDK 的 167 个定义全部收录，119 个有真实请求证据：80 可用，11 具有输入/格式/资源条件，27 样本未通过。其余认证或管理写操作及 4 个空实现标明边界。用无需账号的 `api-catalog` 查询，不能把源码里存在误当成当前账号可用。
+## 大包性能
 
-```powershell
-python -B skills/buct-pan/scripts/pan.py api-catalog
-python -B skills/buct-pan/scripts/pan.py api-catalog --category share --all
-python -B skills/buct-pan/scripts/pan.py files '/资料' --suffix pdf --tag '实验' --all
-python -B skills/buct-pan/scripts/pan.py search '实验数据' --path '/资料' --full-text --all
-python -B skills/buct-pan/scripts/pan.py stats --kind summary
-python -B skills/buct-pan/scripts/pan.py share '/资料/报告.pdf' --ttl-seconds 86400
-python -B skills/buct-pan/scripts/pan.py share-download SHARE_ID --output 'E:\work\报告.pdf' --password-stdin
-```
+默认按大小分别选择上传与读取并发：1 GiB 上传 64 路、2 GiB 起 128 路，高并发使用 2 MiB 原始块；完整读取自动最多 8 路。显式参数与已有恢复记录优先。
 
-分享使用实际生效的 `timeout=Ns` 并核验到期时间；旧 `expires_at_millis` 在当前部署会被忽略。匿名分享命令使用独立分享凭据，只有转存需要账号。跨空间复制、评论增删、标签、版本恢复和目录权限读取的完整用法见 skill；权限修改和群组创建等未通过功能不会被承诺为可用。
+2026-12-13 的 v0.5 传输实现，在校园网和学校域名 DIRECT 条件下，同一 2 GiB 有效 ZIP 的自动上传约 80.8 秒，包含约 45.8 秒发送及提交和 30.9 秒完整回读；完整下载约 27.4 秒。所有成功样本的 MD5/SHA-256 一致。正式版保留该传输策略。
+
+无线速率、服务端负载、内容与尾部恢复会影响结果；这些是实测工作点，不能当作全校或服务端硬上限。自动参数、恢复状态和核验含义见 [传输说明](skills/buct-pan/references/transfers.md)，证据范围见 [验证说明](skills/buct-pan/references/live-check.md)。
 
 ## 开发与发布
 
-仓库中的 `skills/buct-pan/` 是 skill 源码，`site/` 是产品页源码；安装目录和 H5 仓库由这些源码同步。后续更新在本仓库进行。
+`skills/buct-pan/` 是可独立安装的运行目录；`tests/` 保存隔离测试，`scripts/` 构建正式包及同步 H5，`site/` 保存产品页源码。版本只维护在 `skills/buct-pan/VERSION`，发布记录在 `CHANGELOG.md`。
 
 ```powershell
-python -m pip install playwright
-python -B skills/buct-pan/scripts/test_pan.py
-python -B skills/buct-pan/scripts/test_transfers.py
-python -B skills/buct-pan/scripts/test_acceleration.py
-python -B scripts/test_release.py
-python -B scripts/build_release.py
+python -B -m unittest discover -s tests -p 'test_*.py'
+python -B scripts/build_release.py --tag v1.0.0
 ```
 
-构建生成 `dist/buct-pan.zip`、`dist/SHA256SUMS.txt`、`dist/release.json`、当前版本的发布说明和可独立预览的 `dist/site/`。发布包仅包含 skill 必需文件，排除本机会话、浏览器 profile 与构建缓存。
+发布流程、官方资产校验和部署核对见 [发布说明](docs/RELEASING.md)。GitHub Actions 在 Windows/Linux 的 Python 3.11/3.13 上验证客户端、恢复、并发及解压运行；标签全部通过后才发布 ZIP、摘要及元数据。H5 使用实际官方资产，并核对对应提交的部署和下载摘要。
 
-发布新版本：
-
-1. 修改源码，更新 `VERSION` 和 `CHANGELOG.md`。
-2. 运行上述本地检查，提交到 `main`。
-3. 创建与 `VERSION` 相同的标签，如下一版 `v0.5.1`，推送标签。GitHub Actions 在 Windows / Linux 上检查后，自动建立 GitHub Release 并上传 ZIP、校验文件和版本元数据。
-
-```powershell
-git push origin main
-git tag -a v0.5.1 -m 'Release v0.5.1'
-git push origin v0.5.1
-```
-
-产品页的主下载入口始终指向 GitHub 最新发布。更新 H5 镜像时，在 Actions 发布成功后下载该版本的实际资产，再同步并提交 `vg188/h5-release`：
-
-```powershell
-gh release download v0.5.1 --repo vg188/buct-pan --dir dist --clobber --pattern buct-pan.zip --pattern release.json --pattern SHA256SUMS.txt
-python -B scripts/sync_h5.py --h5-root E:\codex\h5-release
-```
-
-同步脚本会核对包的 SHA-256，只更新 H5 仓库的 `/buct-pan/`。首次上架还需在 H5 根导航增加入口；本产品已经配置该入口。产品页展示镜像的具体版本，不将旧镜像标为最新。
-
-## 验证
-
-87 项客户端测试、56 项传输测试、42 项并发与连接测试和 9 项发布测试检查认证、协议、持久恢复、乱序范围、目录、版本、取消、降速、同名保护、完整性与发布包边界。真实 55 MiB ZIP 的进程退出恢复、完整 MD5/SHA-256、目录和旧版本 CLI 检查均已通过；此前约 1.71 GiB 原归档的完整校验记录也保留。CI 使用隔离 fixture 数据与本地 HTTP 服务，不连接学校账号或执行网盘写操作。
-
-本轮 1 GiB ZIP 测试包的真实网盘对照：上传含校验从 942.42 秒降到 253.42 秒，下载从 46.80 秒降到 19.71 秒，完整 MD5/SHA-256 一致。128 MiB ZIP 的上传和下载进程退出恢复也通过。约 3.7× / 2.4× 是本次环境的实测结果，实际速度取决于网络和服务端；完整记录见 [验证记录](skills/buct-pan/references/live-check.md)。
+历史验证与测速保留在 [验证历史](docs/validation-history.md)。认证缓存、浏览器 profile、真实测试数据和开发测试不会进入正式运行包。

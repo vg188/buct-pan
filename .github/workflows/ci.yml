@@ -16,22 +16,23 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        python: ['3.11', '3.13']
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.13'
+          python-version: ${{ matrix.python }}
       - name: Install browser automation API for isolated authentication tests
-        run: python -m pip install playwright
+        run: python -m pip install -r skills/buct-pan/requirements-auth.txt
       - name: Test client contracts
-        run: python -B skills/buct-pan/scripts/test_pan.py
+        run: python -B tests/test_pan.py
       - name: Test durable transfers and recovery
-        run: python -B skills/buct-pan/scripts/test_transfers.py
+        run: python -B tests/test_transfers.py
       - name: Test parallel ranges and transfer integrity
-        run: python -B skills/buct-pan/scripts/test_acceleration.py
+        run: python -B tests/test_acceleration.py
       - name: Test packaging and site generation
-        run: python -B scripts/test_release.py
+        run: python -B tests/test_release.py
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

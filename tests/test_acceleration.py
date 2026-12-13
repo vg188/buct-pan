@@ -1,4 +1,5 @@
 """Observable concurrency, durable range acknowledgements, and read integrity tests."""
+import _bootstrap
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 import hashlib

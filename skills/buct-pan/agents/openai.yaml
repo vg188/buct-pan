@@ -1,4 +1,6 @@
 interface:
   display_name: "北化云盘"
-  short_description: "管理学校网盘和群组文件，自动传输目录、断点恢复、完整性核验、分享和回收站"
-  default_prompt: "使用 $buct-pan 操作学校内部网盘；需要登录时打开浏览器，让我完成学校统一身份认证。"
+  short_description: "管理北京化工大学网盘与群组文件，支持目录传输、断点恢复、内容校验和分享"
+  default_prompt: "使用 $buct-pan 完成我指定的北化云盘操作；需要登录时打开学校页面，让我完成认证。"
+policy:
+  allow_implicit_invocation: true

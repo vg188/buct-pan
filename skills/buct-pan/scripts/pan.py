@@ -18,6 +18,7 @@ import socket
 import secrets
 import subprocess
 import sys
+import runtime as skill_runtime
 import tempfile
 import threading
 import time
@@ -1220,7 +1221,7 @@ def authenticate(cache, *, endpoint=DEFAULT_CDP, wait_seconds=600, force=False):
     try:
         from playwright.sync_api import sync_playwright, Error as BrowserError
     except ImportError:
-        raise PanError("浏览器认证需要 Python Playwright：python -m pip install playwright") from None
+        raise PanError("浏览器认证需要 Python Playwright：" + skill_runtime.auth_install_command()) from None
     if force:
         cache.clear()
     endpoint = browser_endpoint(endpoint, cache)
@@ -1305,7 +1306,10 @@ def ensure_session(cache, *, no_browser=False, endpoint=DEFAULT_CDP, wait_second
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(description="北化云盘 API；自动验证会话，缺失/过期时打开浏览器认证。")
+    parser = argparse.ArgumentParser(description="北化云盘客户端；管理个人与已加入群组的文件，自动验证会话及恢复传输。",
+                                     epilog="常规任务使用 upload/download；中断后重跑原命令或 resume TASK_ID。")
+    parser.add_argument("--version", action="version", version="buct-pan v" + skill_runtime.release_info()["version"],
+                        help="显示安装版本，不读取账号或连接网络")
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--root-id", help="目标空间 ID；默认取当前账号个人根目录")
     target.add_argument("--group", help="已加入群组的完整名称、群组 ID 或 root ID")
@@ -1732,8 +1736,15 @@ def api_catalog(args):
     path = Path(__file__).resolve().parents[1] / "references/endpoints.json"
     try:
         catalog = json.loads(path.read_text(encoding="utf-8"))
+        required = ("checked_at", "frontend", "source", "scope", "probed_definitions", "entries")
+        if (not isinstance(catalog, dict) or any(key not in catalog for key in required)
+                or not isinstance(catalog["entries"], list)
+                or any(not isinstance(entry, dict) or not isinstance(entry.get("sdk"), str)
+                       or entry.get("status") not in {"available", "conditional", "unavailable", "restricted", "stub"}
+                       for entry in catalog["entries"])):
+            raise ValueError
     except (OSError, ValueError):
-        raise PanError("接口清单缺失或损坏；请安装完整 skill 包。") from None
+        raise PanError("接口清单缺失或损坏；请安装完整 skill 包。", code="invalid_api_catalog") from None
     entries = catalog["entries"]
     if args.category:
         categories = sorted({e["sdk"].split(".")[0] for e in entries})
@@ -1767,12 +1778,16 @@ def diagnose(args):
     except (OSError, ValueError):
         pass
     playwright = importlib.util.find_spec("playwright") is not None
-    result = {"python_version": sys.version.split()[0], "python_supported": sys.version_info >= (3, 11),
+    release = skill_runtime.release_info()
+    result = {"skill_version": release["version"], "version_source": release["source"],
+              "python_version": sys.version.split()[0], "python_supported": skill_runtime.python_supported(),
+              "python_requirement": skill_runtime.PYTHON_REQUIREMENT,
+              "cache_protection": "windows_dpapi" if os.name == "nt" else "user_private_file",
               "playwright_available": playwright, "browser_connected": browser_connected,
               "cached_session": cached is not None, "authenticated": None,
               "task_storage": str(state_dir() / "transfers"), "online_checked": args.online}
     if not playwright:
-        result["install_dependency"] = "python -m pip install playwright"
+        result["install_dependency"] = skill_runtime.auth_install_command()
     if args.online:
         try:
             if cached:
@@ -1798,6 +1813,9 @@ def main(argv=None):
             raise PanError("认证等待时间必须 > 0。")
         if any(not math.isfinite(v) or v <= 0 for v in (args.timeout, args.transfer_timeout)):
             raise PanError("接口和传输超时必须是有限的正秒数。")
+        if args.command != "doctor" and not skill_runtime.python_supported():
+            raise PanError("需要 Python 3.11 或更高版本；请使用符合要求的 Python 重新运行。",
+                           code="unsupported_python", details={"requires_python": skill_runtime.PYTHON_REQUIREMENT})
         if args.command == "api-catalog":
             emit(api_catalog(args))
             return 0

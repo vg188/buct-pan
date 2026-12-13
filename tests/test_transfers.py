@@ -1,4 +1,5 @@
 """Behavioral tests of the managed facade; all requests go to an in-memory server."""
+import _bootstrap
 import contextlib
 import errno
 import io
@@ -351,6 +352,7 @@ class TransferTests(unittest.TestCase):
         (directory / "b.bin").write_bytes(b"root")
         result = self.manager.upload(directory, "/tree")
         self.assertTrue(result["success"])
+        self.assertEqual(result["transfer_status"], "completed")
         self.assertEqual(self.server.content["/tree/nested/a.bin"], b"nested")
         self.assertEqual(self.server.content["/tree/b.bin"], b"root")
         self.assertTrue(self.server.entries["/tree/empty"]["is_dir"])
@@ -377,6 +379,7 @@ class TransferTests(unittest.TestCase):
         target = self.directory / "tree"
         result = self.manager.download("/tree", target)
         self.assertTrue(result["success"])
+        self.assertEqual(result["transfer_status"], "completed")
         self.assertEqual((target / "nested/a.bin").read_bytes(), b"nested")
         self.assertTrue((target / "empty").is_dir())
 
@@ -462,10 +465,12 @@ class TransferTests(unittest.TestCase):
         with self.assertRaises(pan.PanError) as caught:
             self.manager.upload(source, "/tree")
         task_id = caught.exception.details["task_id"]
+        self.assertEqual(caught.exception.details["transfer_status"], "interrupted")
         version = self.server.entries["/tree/a.bin"]["version"]
         self.server.multipart_refusals.clear()
         result = self.manager.resume(task_id)
         self.assertTrue(result["success"])
+        self.assertEqual(result["transfer_status"], "completed")
         self.assertEqual(self.server.entries["/tree/a.bin"]["version"], version)
         self.assertEqual(self.server.content["/tree/b.bin"], b"b")
 
@@ -500,6 +505,7 @@ class TransferTests(unittest.TestCase):
             self.manager.upload(source, "/tree")
         task = self.store.load(caught.exception.details["task_id"])
         self.assertEqual(task["status"], "cancelled")
+        self.assertEqual(caught.exception.details["transfer_status"], "cancelled")
         self.assertNotIn("/tree/a.bin", self.server.content)
 
     def test_download_resume_pins_original_version_after_remote_overwrite(self):

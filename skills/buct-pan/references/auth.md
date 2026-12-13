@@ -29,7 +29,7 @@ token 缺失只是脚本尚未绑定会话；若浏览器里已有有效网盘�
 
 ## 环境检查和连接
 
-脚本的 API 部分只用 Python 标准库；浏览器认证按需使用 Python Playwright。先检查 `python -c "import playwright"`；缺失时可安装 `python -m pip install playwright`。有本机 Edge/Chrome 无需另下载 Chromium。`BUCT_PAN_BROWSER_PATH` 可指定非默认浏览器可执行文件。
+脚本的 API 部分只用 Python 3.11 及以上的标准库；浏览器认证按需使用 Python Playwright。`--version` 显示随 skill 分发的版本，`doctor` 报告 Python 要求、版本来源、缓存保护方式及已有浏览器连接。缺失认证依赖时，从技能目录执行 `python -m pip install -r requirements-auth.txt`，安装已验证的版本。有本机 Edge/Chrome 无需另下载 Chromium。`BUCT_PAN_BROWSER_PATH` 可指定非默认浏览器可执行文件。
 
 已有浏览器要由用户/agent 以本机 remote debugging 方式启动才能连接；不能假定普通已打开的 Chrome 自动有 CDP，也不能为连接而关闭用户浏览器。`--cdp` 只接受带端口的 loopback HTTP 地址，不连接远程调试端口。端口被占用或 profile 已在别的端口运行时，优先连接正确端口；没有明确依据不要杀用户浏览器进程。
 

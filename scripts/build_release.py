@@ -8,24 +8,26 @@ import hashlib
 import html
 import json
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import sys
 import zipfile
+from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "https://github.com/vg188/buct-pan"
 HOMEPAGE = "https://h.yourba.top/buct-pan/"
 SKILL_FILES = (
-    "SKILL.md", "agents/openai.yaml", "scripts/pan.py", "scripts/transfers.py", "scripts/parallel_io.py", "scripts/transport.py",
-    "scripts/test_pan.py", "scripts/test_transfers.py", "scripts/test_acceleration.py", "references/transfers.md",
+    "VERSION", "SKILL.md", "agents/openai.yaml", "requirements-auth.txt", "scripts/pan.py", "scripts/runtime.py",
+    "scripts/transfers.py", "scripts/parallel_io.py", "scripts/transport.py", "references/commands.md", "references/transfers.md",
     "references/auth.md", "references/api.md", "references/live-check.md", "references/endpoints.json",
 )
 SITE_FILES = ("index.html", "site.css", "site.js", "assets/cli-preview.png")
 
 
 def version_and_notes(source):
-    version = (source / "VERSION").read_text(encoding="utf-8").strip()
+    version = (source / "skills/buct-pan/VERSION").read_text(encoding="utf-8").strip()
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", version):
         raise ValueError("VERSION must contain a semantic version")
     changelog = (source / "CHANGELOG.md").read_text(encoding="utf-8")
@@ -35,6 +37,25 @@ def version_and_notes(source):
     remainder = changelog[section.end():]
     notes = re.split(r"^## ", remainder, maxsplit=1, flags=re.M)[0].strip()
     return version, section.group(1), notes
+
+
+def validate_packaged_references(contents):
+    """Reject links to absent resources before producing an installable archive."""
+    for relative, data in contents.items():
+        if not relative.endswith(".md"):
+            continue
+        text = re.sub(r"(?ms)^```.*?^```[^\n]*\n?", "", data.decode("utf-8"))
+        for raw in re.findall(r"!?\[[^\]\n]*\]\(([^)\n]+)\)", text):
+            target = raw.strip().split(maxsplit=1)[0].strip("<>")
+            parsed = urlsplit(target)
+            if parsed.scheme in {"http", "https", "mailto"} or not parsed.path:
+                continue
+            target = unquote(parsed.path)
+            resolved = posixpath.normpath(posixpath.join(posixpath.dirname(relative), target))
+            if parsed.scheme or resolved.startswith(("/", "../")) or resolved == "..":
+                raise ValueError("Packaged reference leaves skill directory: " + relative + " -> " + target)
+            if resolved not in contents:
+                raise ValueError("Missing packaged reference: " + relative + " -> " + target)
 
 
 def build_package(source=ROOT, output=None, *, tag=None):
@@ -51,6 +72,8 @@ def build_package(source=ROOT, output=None, *, tag=None):
         path = skill / relative
         if not path.is_file() or path.is_symlink():
             raise ValueError("Missing or unsupported skill file: " + relative)
+    contents = {relative: (skill / relative).read_bytes() for relative in SKILL_FILES}
+    validate_packaged_references(contents)
     output.mkdir(parents=True, exist_ok=True)
     archive = output / "buct-pan.zip"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as package:
@@ -59,7 +82,7 @@ def build_package(source=ROOT, output=None, *, tag=None):
             info.compress_type = zipfile.ZIP_DEFLATED
             info.create_system = 3
             info.external_attr = 0o100644 << 16
-            package.writestr(info, (skill / relative).read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+            package.writestr(info, contents[relative], compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     metadata = {
         "schema": 1, "version": version, "tag": "v" + version, "publishedAt": release_date,

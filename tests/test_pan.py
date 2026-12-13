@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline contract tests; no university account, browser login or remote writes."""
 
+import _bootstrap
 import contextlib
 from email.parser import BytesParser
 from email import policy
@@ -1050,6 +1051,56 @@ class SharedApiTests(unittest.TestCase):
         self.assertEqual(result["total"], 167)
         self.assertEqual(len({entry["sdk"] for entry in result["entries"]}), 167)
         self.assertEqual(sum(result["counts"].values()), 167)
+
+
+class RuntimeTests(unittest.TestCase):
+    def test_version_exits_without_reading_account_or_sending_requests(self):
+        output = io.StringIO()
+        with patch("pan.SessionCache", side_effect=AssertionError("No account cache")), \
+             patch.object(pan.Pan, "_open", side_effect=AssertionError("No HTTP")), \
+             contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as exit_status:
+            pan.main(["--version"])
+        self.assertEqual(exit_status.exception.code, 0)
+        version = (Path(pan.__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()
+        self.assertEqual(output.getvalue().strip(), "buct-pan v" + version)
+
+    def test_doctor_reports_version_and_requirements_without_account_authentication(self):
+        cache = MagicMock()
+        cache.load.return_value = None
+        with patch("pan.SessionCache", return_value=cache), \
+             patch("pan.cdp_info", side_effect=OSError("No local browser")), \
+             patch("pan.ensure_session", side_effect=AssertionError("No account authentication")), \
+             patch("pan.emit") as emitted:
+            self.assertEqual(pan.main(["doctor"]), 0)
+        result = emitted.call_args.args[0]
+        self.assertEqual(result["skill_version"], pan.skill_runtime.release_info()["version"])
+        self.assertEqual(result["python_requirement"], ">=3.11")
+        self.assertEqual(result["cache_protection"], "windows_dpapi" if os.name == "nt" else "user_private_file")
+        self.assertFalse(result["online_checked"])
+        self.assertIsNone(result["authenticated"])
+
+    def test_unsupported_python_stops_before_opening_account_cache(self):
+        with patch("pan.skill_runtime.python_supported", return_value=False), \
+             patch("pan.SessionCache", side_effect=AssertionError("No account cache")), \
+             patch("pan.emit") as emitted:
+            self.assertEqual(pan.main(["--no-browser", "space"]), 2)
+        self.assertEqual(emitted.call_args.args[0]["code"], "unsupported_python")
+
+    def test_corrupted_catalog_reports_its_error_without_reading_account_cache(self):
+        for contents in ("not JSON", '{"entries":"wrong"}', '{"entries":null}'):
+            with self.subTest(contents=contents), \
+                 patch("pathlib.Path.read_text", return_value=contents), \
+                 patch("pan.SessionCache", side_effect=AssertionError("No account cache")), \
+                 patch("pan.emit") as emitted:
+                self.assertEqual(pan.main(["api-catalog"]), 2)
+            self.assertEqual(emitted.call_args.args[0]["code"], "invalid_api_catalog")
+
+    def test_missing_auth_dependency_points_to_the_packaged_requirements(self):
+        with patch.dict(pan.sys.modules, {"playwright.sync_api": None}), \
+             patch("pan.browser_endpoint", side_effect=AssertionError("No browser starts")), \
+             self.assertRaises(pan.PanError) as failure:
+            pan.authenticate(MagicMock())
+        self.assertIn("requirements-auth.txt", str(failure.exception))
 
 
 if __name__ == "__main__":

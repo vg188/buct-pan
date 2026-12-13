@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Check public release boundaries and reject inconsistent product mirrors."""
 
+import _bootstrap
 import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -18,8 +21,7 @@ class ReleaseTests(unittest.TestCase):
         self.directory = Path(self.temporary.name)
         self.source = self.directory / "source"
         self.source.mkdir()
-        for name in ("VERSION", "CHANGELOG.md"):
-            shutil.copyfile(ROOT / name, self.source / name)
+        shutil.copyfile(ROOT / "CHANGELOG.md", self.source / "CHANGELOG.md")
         shutil.copytree(ROOT / "skills", self.source / "skills", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         shutil.copytree(ROOT / "site", self.source / "site")
         self.output = self.directory / "dist"
@@ -39,6 +41,7 @@ class ReleaseTests(unittest.TestCase):
             for name in SKILL_FILES:
                 self.assertEqual(package.read("buct-pan/" + name), (skill / name).read_bytes())
             self.assertFalse(any(b"must-not-publish" in package.read(name) for name in package.namelist()))
+            self.assertFalse(any(Path(name).name.startswith("test_") for name in package.namelist()))
 
     def test_archive_is_reproducible_with_same_inputs(self):
         first = build_package(self.source, self.output)
@@ -60,7 +63,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_changelog_must_include_the_current_version(self):
-        (self.source / "VERSION").write_text("999.0.0\n", encoding="utf-8")
+        (self.source / "skills/buct-pan/VERSION").write_text("999.0.0\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "CHANGELOG"):
             build_package(self.source, self.output)
 
@@ -101,6 +104,46 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different versions"):
             render_site(self.source, destination, metadata, self.output / "buct-pan.zip")
         self.assertFalse(destination.exists())
+
+    def test_zip_and_source_directory_run_independently_with_the_release_version(self):
+        skill = self.source / "skills/buct-pan"
+        (skill / "VERSION").write_text("1.2.3\n", encoding="utf-8", newline="\n")
+        changelog = self.source / "CHANGELOG.md"
+        changelog.write_text("## [1.2.3] - 2026-12-13\n\n- Fixture release.\n\n" + changelog.read_text(encoding="utf-8"),
+                             encoding="utf-8", newline="\n")
+        metadata = build_package(self.source, self.output)
+        extracted = self.directory / "extracted"
+        with zipfile.ZipFile(self.output / "buct-pan.zip") as package:
+            package.extractall(extracted)
+        copied = self.directory / "directory-install/buct-pan"
+        shutil.copytree(skill, copied)
+        outside = self.directory / "outside"
+        outside.mkdir()
+        for installed in (extracted / "buct-pan", copied):
+            with self.subTest(installation=installed.parent.name):
+                command = [sys.executable, "-B", str(installed / "scripts/pan.py")]
+                version = subprocess.run(command + ["--version"], cwd=outside, check=True,
+                                         capture_output=True, encoding="utf-8", timeout=20)
+                self.assertEqual(version.stdout.strip(), "buct-pan v" + metadata["version"])
+                catalog = subprocess.run(command + ["api-catalog"], cwd=outside, check=True,
+                                         capture_output=True, encoding="utf-8", timeout=20)
+                result = json.loads(catalog.stdout)
+                self.assertGreater(result["total"], 0)
+                self.assertEqual(sum(result["counts"].values()), result["total"])
+
+    def test_missing_reference_stops_before_creating_an_archive(self):
+        entry = self.source / "skills/buct-pan/SKILL.md"
+        entry.write_text(entry.read_text(encoding="utf-8") + "\n[Missing](references/absent.md)\n", encoding="utf-8", newline="\n")
+        with self.assertRaisesRegex(ValueError, "Missing packaged reference"):
+            build_package(self.source, self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_reference_outside_the_skill_is_rejected(self):
+        entry = self.source / "skills/buct-pan/SKILL.md"
+        entry.write_text(entry.read_text(encoding="utf-8") + "\n[Outside](../../private.txt)\n", encoding="utf-8", newline="\n")
+        with self.assertRaisesRegex(ValueError, "leaves skill directory"):
+            build_package(self.source, self.output)
+        self.assertFalse(self.output.exists())
 
 
 if __name__ == "__main__":
