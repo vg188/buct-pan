@@ -141,6 +141,17 @@ class AccelerationTests(unittest.TestCase):
         self.assertEqual(self.server.content["/result.bin"], self.payload)
         self.assertGreater(result["chunk_subdivisions"], 0)
 
+    def test_parallel_temporary_subrange_timeout_preserves_content_and_acknowledged_ranges(self):
+        self.server.reject_sequence = b"23"
+        self.server.chunk_failures[0] = ["timeout"]
+        result = self.upload()
+        self.assertEqual(self.server.content["/result.bin"], self.payload)
+        self.assertEqual(self.task()["uploaded_ranges"], [[0, len(self.payload)]])
+        self.assertEqual(result["transfer_status"], "completed")
+        first_byte = [req for req in self.requests("chunked_upload") if req[2].get("offset") == "0" and req[3] == self.payload[:1]]
+        self.assertEqual(len(first_byte), 2)
+        self.assertEqual(len(self.requests("commit_chunked_upload")), 1)
+
     def test_parallel_request_budget_stops_before_commit(self):
         self.server.max_chunk = 1
         with patch("pan.CHUNK_ADAPTIVE_REQUESTS", 3), self.assertRaises(pan.PanError):

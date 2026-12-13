@@ -93,7 +93,7 @@ multipart body 以 1 MiB 流式读取，设置准确 Content-Length；认证拒�
 
 ### 分块与提交
 
-1. POST `/chunked_upload`，query `offset=0`，二进制 body 第一块。请求头对齐网页的 `Content-Type: application/x-www-form-urlencoded`，**不做表单编码**。响应含 id/offset/size/created_at/expires_at。
+1. POST `/chunked_upload`，query `offset=0`，二进制 body 第一块，使用 `Content-Type: application/octet-stream`，不做表单编码或 multipart 包装。响应含 id/offset/size/created_at/expires_at。
 2. 后续 POST 同端点，增加 `upload_id`，offset 是已确认的总字节数。核对 ID 不变且 `next_offset == prior_offset + block_length`。
 3. POST `/fileops/commit_chunked_upload`，query `root_id,path,upload_id,modified_at_millis`；parents/overwrite 可选。响应为文件 meta。
 
@@ -108,6 +108,8 @@ SDK 中 `chunked_upload.get` 是 URL 构造器名，真实 HTTP 方法是 **POST
 官方网页 Axios 没有显式超时，默认 timeout=0；脚本 `--timeout` 默认 60 秒，`--transfer-timeout` 默认 300 秒，用于每块、提交、multipart 及下载的 socket 等待。**不是整个文件的总时长上限**。可调整传输等待，并用较小块适配慢网络。
 
 网页使用上传时刻作为 modified_at；脚本保留本地文件 mtime。脚本始终保护同名目标，只有明确 `--overwrite` 时覆盖；覆盖会新增历史版本。约 1.7 GiB 的项目归档在配置 600 秒传输等待后，仍于约 7 秒出现连接重置；增大超时不能解决这类断连。强制整包 multipart 已返回 HTTP 413，不能作为分块失败的自动后备。不要改用已失败的直接 PUT，也不使用返回 500 的按 ID 上传或 thunder_upload。
+
+细分子块的临时超时和 500/502/503/504 同样有限重试，原始块与全部子块共享请求预算；已细分且继续关闭连接的非单字节范围直接进一步细分。二进制请求头已减少原失败样本的细分开销，固定内容范围关闭连接仍存在；对照与边界见 [验证说明](live-check.md)。
 
 ### 不确定结果
 

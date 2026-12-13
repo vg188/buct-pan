@@ -106,6 +106,8 @@ class Server:
             if failure:
                 if failure == "stop":
                     raise KeyboardInterrupt
+                if failure == "timeout":
+                    raise error.URLError(TimeoutError("fixture temporary timeout"))
                 raise error.URLError(ConnectionResetError("fixture-private-token"))
             return Response({"id": upload_id, "offset": offset + len(data)})
         if route == "/v1/fileops/commit_chunked_upload":

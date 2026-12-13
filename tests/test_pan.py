@@ -588,7 +588,7 @@ class UploadRecoveryTests(unittest.TestCase):
                 server.upload(source, "/result.bin", mode="chunked", chunk_size=2, chunk_retries=0)
         self.assertEqual([c[1]["offset"] for c in server.calls], [0, 2])
 
-    def test_chunk_body_stays_binary_with_the_official_media_type(self):
+    def test_chunk_body_stays_unencoded_with_the_binary_media_type(self):
         payload = b"a+b%25&=\0\xff"
         metadata = {"id": "file", "size": {"bytes": len(payload)}, "md5": pan.hashlib.md5(payload).hexdigest()}
         opener = Opener(http_error(404, {}), {"id": "upload", "offset": len(payload)}, metadata)
@@ -596,7 +596,7 @@ class UploadRecoveryTests(unittest.TestCase):
             source = Path(folder) / "input.bin"
             source.write_bytes(payload)
             pan.Pan(SESSION, opener=opener).upload(source, "/result.bin", mode="chunked")
-        self.assertEqual(opener.requests[1].get_header("Content-type"), "application/x-www-form-urlencoded")
+        self.assertEqual(opener.requests[1].get_header("Content-type"), "application/octet-stream")
         self.assertEqual(opener.requests[1].data, payload)
 
     def test_transient_http_refusal_retries_only_the_known_chunk(self):
@@ -680,6 +680,57 @@ class UploadRecoveryTests(unittest.TestCase):
         self.assertGreater(result["chunk_subdivisions"], 0)
         self.assertTrue(all(c[1]["upload_id"] == "fixture-upload" for c in server.calls[1:] if c[0] == "/chunked_upload"))
         self.assertEqual(sum(c[0] == "/fileops/commit_chunked_upload" for c in server.calls), 1)
+
+    def test_temporary_subrange_failure_retries_the_identical_known_range(self):
+        payload = b"abcdefghijklmnop"
+        for failure in (error.URLError(TimeoutError("fixture temporary timeout")), http_error(503, {})):
+            with self.subTest(failure=type(failure).__name__), patch("pan.time.sleep"):
+                closures = [error.URLError(pan.http.client.RemoteDisconnected("fixture closure")) for _ in range(3)]
+                replies = [{"id": "known-upload", "offset": offset + 1} for offset in range(len(payload))]
+                opener = Opener(*closures, failure, *replies)
+                result, used = pan.Pan(SESSION, opener=opener)._upload_chunk("known-upload", 0, payload, 2)
+                self.assertEqual(result["offset"], len(payload))
+                self.assertEqual(used, 3)
+                self.assertEqual([req.data for req in opener.requests[:3]], [payload] * 3)
+                self.assertEqual(opener.requests[3].full_url, opener.requests[4].full_url)
+                self.assertEqual(opener.requests[3].data, opener.requests[4].data)
+                self.assertEqual(opener.requests[3].data, payload[:1])
+                self.assertEqual(b"".join(req.data for req in opener.requests[4:]), payload)
+                self.assertTrue(all(parse.parse_qs(parse.urlsplit(req.full_url).query)["upload_id"] == ["known-upload"]
+                                    for req in opener.requests))
+
+    def test_persistent_subrange_timeout_stops_at_the_configured_retry_limit(self):
+        closures = [error.URLError(pan.http.client.RemoteDisconnected("fixture closure")) for _ in range(3)]
+        timeouts = [error.URLError(TimeoutError("fixture persistent timeout")) for _ in range(3)]
+        opener = Opener(*closures, *timeouts)
+        with patch("pan.time.sleep"), self.assertRaises(pan.PanError) as caught:
+            pan.Pan(SESSION, opener=opener)._upload_chunk("known-upload", 0, b"abcdefghijklmnop", 2)
+        self.assertEqual(len(opener.requests), 6)
+        self.assertEqual(caught.exception.details["chunk_attempt"], 3)
+        self.assertEqual(caught.exception.details["chunk_retry_limit"], 2)
+        self.assertEqual(caught.exception.details["confirmed_offset"], 0)
+        self.assertTrue(caught.exception.details["chunk_retry_exhausted"])
+        self.assertEqual([req.data for req in opener.requests[3:]], [b"a"] * 3)
+
+    def test_closed_subranges_split_without_repeating_every_rejected_range(self):
+        payload, requests = b"0123456789abcdef" * 2, []
+        received = bytearray(len(payload))
+        def opened(req, **kwargs):
+            requests.append(req)
+            if len(req.data) > 1:
+                raise error.URLError(pan.http.client.RemoteDisconnected("fixture range closure"))
+            offset = int(parse.parse_qs(parse.urlsplit(req.full_url).query)["offset"][0])
+            received[offset:offset + len(req.data)] = req.data
+            return Response({"id": "known-upload", "offset": offset + len(req.data)})
+        with patch("pan.time.sleep"):
+            result, used = pan.Pan(SESSION, opener=types.SimpleNamespace(open=opened))._upload_chunk(
+                "known-upload", 0, payload, 2)
+        self.assertEqual(received, payload)
+        self.assertEqual(result["offset"], len(payload))
+        self.assertEqual(used, 2)
+        self.assertEqual(sum(len(req.data) == len(payload) for req in requests), 3)
+        self.assertEqual(sum(len(req.data) == 2 for req in requests), 16)
+        self.assertEqual(len(requests), 51)
 
     def test_unrecoverable_byte_stops_with_the_subrange_confirmation_offset(self):
         with tempfile.TemporaryDirectory() as folder, patch("pan.time.sleep"):

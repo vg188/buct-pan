@@ -342,9 +342,8 @@ class Pan:
                     headers["Content-Type"] = "application/json;charset=UTF-8"
                     payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
                 elif data is not None:
-                    # The live web uploader sends raw slices with Axios's form header.
-                    headers["Content-Type"] = ("application/x-www-form-urlencoded"
-                                               if path == "/chunked_upload" else "application/octet-stream")
+                    # Chunked uploads consume the raw body, including empty new sessions.
+                    headers["Content-Type"] = "application/octet-stream"
                 req = request.Request(self._url(path, params), data=payload, method=method, headers=headers)
                 started = time.monotonic()
                 try:
@@ -819,7 +818,7 @@ class Pan:
         """A known session writes at an absolute offset; replay only this exact byte range."""
         stats = {"requests": 0, "retries": 0, "subdivisions": 0, "confirmed_offset": offset}
 
-        def send(start, payload, retry_limit):
+        def send(start, payload, retry_limit, *, subdivided=False):
             for attempt in range(retry_limit + 1):
                 if stats["requests"] >= CHUNK_ADAPTIVE_REQUESTS:
                     raise PanError("本块的恢复请求次数达到上限；已停止，保留最后确认的偏移。",
@@ -835,24 +834,27 @@ class Pan:
                     transient = exc.status in {500, 502, 503, 504} or (
                         exc.status is None and details.get("failure_stage") in {"request", "response", "decode"})
                     safe_retry = bool(upload_id) and transient
+                    closed = exc.status is None and details.get("network_error") in {
+                        "RemoteDisconnected", "ConnectionResetError", "BrokenPipeError", "SSLEOFError", "IncompleteRead",
+                    }
                     exc.details = {**details, "chunk_offset": start, "chunk_bytes": len(payload),
                                    "chunk_attempt": attempt + 1, "chunk_retry_limit": retry_limit,
                                    "same_range_retry_safe": safe_retry,
                                    "chunk_retry_exhausted": safe_retry and attempt == retry_limit}
-                    if safe_retry and attempt < retry_limit:
+                    # Keep subdividing closed subranges promptly; temporary timeouts and
+                    # server errors still get the configured identical-range retries.
+                    split_closed_subrange = subdivided and closed and len(payload) > 1
+                    if safe_retry and attempt < retry_limit and not split_closed_subrange:
                         stats["retries"] += 1
                         time.sleep(min(2 ** attempt, 5))
                         continue
                     # Both the web uploader and raw HTTP reproducibly reject some binary ranges.
                     # Only split a known session's identical bytes after a connection closure.
-                    closed = exc.status is None and details.get("network_error") in {
-                        "RemoteDisconnected", "ConnectionResetError", "BrokenPipeError", "SSLEOFError", "IncompleteRead",
-                    }
                     if safe_retry and retries and closed and len(payload) > 1:
                         stats["subdivisions"] += 1
                         size = max(1, (len(payload) + 15) // 16)
                         for position in range(0, len(payload), size):
-                            state = send(start + position, payload[position:position + size], 0)
+                            state = send(start + position, payload[position:position + size], retries, subdivided=True)
                         return state
                     raise
                 if not isinstance(state, dict):

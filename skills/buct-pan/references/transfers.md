@@ -15,6 +15,7 @@ python -B scripts/pan.py download-id FILE_ID --output 'E:\work\数据.zip'
 python -B scripts/pan.py transfers --all
 python -B scripts/pan.py transfer TASK_ID
 python -B scripts/pan.py resume TASK_ID
+python -B scripts/pan.py resume TASK_ID --workers 4
 python -B scripts/pan.py resume TASK_ID --workers 1
 python -B scripts/pan.py cancel TASK_ID
 python -B scripts/pan.py verify '/资料/数据.zip' --source 'E:\work\数据.zip'
@@ -44,9 +45,11 @@ python -B scripts/pan.py doctor --online
 
 默认同块及下载范围最多重试 2 次；新空会话的响应丢失最多重试 2 次，只产生没有文件字节的空会话。**现有 upload ID 永远不使用空 POST 查询状态**：该操作会改变 offset。服务端 GET 上传状态实测 404。
 
+细分后的子块遇到临时超时或 500/502/503/504 时，也使用已保存的重试次数，重发同 ID/offset 的相同字节；所有重试和细分仍计入原始块的 512 次请求预算。已经细分的子范围继续关闭连接时，直接进一步细分；单字节仍失败则有限重试后停止，保留确认进度。
+
 403、非法参数、会话 ID/offset 异常、内容不一致和预算耗尽不会无限重试。`--chunk-retries 0` 关闭同块重试与细分；`--upload-mode chunked --chunk-mib 1` 可强制较小的块。目录的模式、块大小和重试参数传给每个子文件并保存以供恢复。显式 `multipart` 不自动切换策略。
 
-传输不生成 Base64、远端分卷或需要使用者拼接的文件。`/chunked_upload` 接收原始字节；multipart 包装会把边界写入文件。上传始终保存一个完整的原格式文件。
+传输不生成 Base64、远端分卷或需要使用者拼接的文件。`/chunked_upload` 使用 `application/octet-stream` 发送原始字节；multipart 包装会把边界写入文件。上传始终保存一个完整的原格式文件。
 
 ## 大包提速
 
@@ -69,7 +72,7 @@ python -B scripts/pan.py doctor --online
 
 `scripts/transport.py` 保留 urllib 的系统代理、默认 HTTPS 证书验证和同源重定向限制，同一 opener 复用严格校验证书和主机名的 TLS context。完全消费的响应才返回连接池，部分读取、异常或服务端要求关闭的连接直接丢弃；空闲连接数量及存活时间有界。提交、multipart 和其他新写入建立新连接，已知会话数据块及读取可复用连接；传输层不自动重发任何请求。
 
-并发无法绕过校园网/VPN或提高服务端的总限速。常规任务使用自动设置，遇到网络拥塞可降到 1–2 路；更多并发不保证更快。2026-12-13 同一 2 GiB 校验样本中，64/96/128 路、2 MiB 分块的发送平均约 36.0/37.6/44.8 MiB/s，完整发送、提交和回读约 89.3/87.7/81.5 秒；默认 128 路复测约 80.8 秒。10 MiB 分块的 32/64 路均约 135 秒，1 MiB 分块也未提高整文件发送平均。256 路复测中段更快，但启动和尾部恢复抵消了整文件收益，正式策略保留 128 路。第一次更高并发实验同时发生无线协商速率下降，不能单凭该次下降认定服务端硬上限。实际链路、文件内容和读取落盘都需要计入比较；完整性校验保持开启。
+常规任务使用自动设置，高并发任务反复连接失败时可先降到 4 路，持续失败再降到 1 路；单路可能显著降低发送与完整回读速度，更多并发也不保证更快。2026-12-13 同一 2 GiB 校验样本中，64/96/128 路、2 MiB 分块的发送平均约 36.0/37.6/44.8 MiB/s，完整发送、提交和回读约 89.3/87.7/81.5 秒；默认 128 路复测约 80.8 秒。10 MiB 分块的 32/64 路均约 135 秒，1 MiB 分块也未提高整文件发送平均。256 路复测中段更快，但启动和尾部恢复抵消了整文件收益，正式策略保留 128 路。第一次更高并发实验同时发生无线协商速率下降，不能单凭该次下降认定服务端硬上限。实际链路、文件内容和读取落盘都需要计入比较；完整性校验保持开启。
 
 ## 持久任务
 
