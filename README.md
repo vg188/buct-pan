@@ -74,7 +74,7 @@ python -B skills/buct-pan/scripts/pan.py verify '/资料/数据.zip' --source 'E
 
 ## 大包性能
 
-默认按大小分别选择上传与读取并发：128 MiB 上传 16 路、256 MiB 起 64 路、2 GiB 起 128 路，高并发使用 2 MiB 原始块；失败范围在同一个有界线程池中细分恢复，完整读取自动最多 8 路。显式参数与已有恢复记录优先。
+默认按大小分别选择上传与读取并发：128 MiB 上传 16 路、256 MiB 起 64 路、2 GiB 起 128 路，高并发使用 2 MiB 原始块；失败范围在同一个有界线程池中细分恢复，并复用有界数量的健康连接，完整读取自动最多 8 路。显式参数与已有恢复记录优先。
 
 2026-12-13 的 v0.5 传输实现，在校园网和学校域名 DIRECT 条件下，同一 2 GiB 有效 ZIP 的自动上传约 80.8 秒，包含约 45.8 秒发送及提交和 30.9 秒完整回读；完整下载约 27.4 秒。所有成功样本的 MD5/SHA-256 一致。正式版保留该传输策略。
 
@@ -86,7 +86,7 @@ python -B skills/buct-pan/scripts/pan.py verify '/资料/数据.zip' --source 'E
 
 ```powershell
 python -B -m unittest discover -s tests -p 'test_*.py'
-python -B scripts/build_release.py --tag v1.0.2
+python -B scripts/build_release.py --tag v1.0.3
 ```
 
 发布流程、官方资产校验和部署核对见 [发布说明](docs/RELEASING.md)。GitHub Actions 在 Windows/Linux 的 Python 3.11/3.13 上验证客户端、恢复、并发及解压运行；标签全部通过后才发布 ZIP、摘要及元数据。H5 使用实际官方资产，并核对对应提交的部署和下载摘要。

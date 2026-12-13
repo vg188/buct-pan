@@ -809,6 +809,24 @@ class KeepAliveTests(unittest.TestCase):
 
 
 class TLSContextTests(unittest.TestCase):
+    def test_default_pool_retains_a_full_transfer_burst_for_the_next_batch(self):
+        class Connection:
+            closed = False
+            def close(self):
+                self.closed = True
+        pool = transport.ConnectionPool()
+        connections = [pool.acquire("fixture", Connection, reuse=False) for _ in range(parallel_io.MAX_WORKERS)]
+        for connection in connections:
+            pool.release("fixture", connection, True)
+        reused = [pool.acquire("fixture", Connection, reuse=True) for _ in connections]
+        self.assertEqual({id(c) for c in reused}, {id(c) for c in connections})
+        self.assertEqual(pool.stats["connections_created"], len(connections))
+        self.assertEqual(pool.stats["connections_reused"], len(connections))
+        for connection in reused:
+            pool.release("fixture", connection, True)
+        pool.close()
+        self.assertTrue(all(connection.closed for connection in connections))
+
     def test_fresh_connections_share_a_context_that_requires_certificate_and_hostname_validation(self):
         pool = transport.ConnectionPool()
         handler = transport.KeepAliveHTTPSHandler(pool)

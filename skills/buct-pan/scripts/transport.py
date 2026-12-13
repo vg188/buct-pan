@@ -60,7 +60,7 @@ class PooledResponse:
 
 
 class ConnectionPool:
-    def __init__(self, *, max_idle=8, idle_seconds=20):
+    def __init__(self, *, max_idle=128, idle_seconds=20):
         self.max_idle, self.idle_seconds = max_idle, idle_seconds
         self.lock, self.idle = threading.Lock(), []
         self.created, self.reused, self.closed = 0, 0, False
