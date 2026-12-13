@@ -1,6 +1,6 @@
 ---
 name: buct-pan
-description: "学校网盘 skill。管理个人和群组文件，自动上传下载文件或目录、断点恢复、校验、分享和回收站。"
+description: "学校网盘 skill。管理个人和群组文件，自动上传下载文件或目录，支持大包并发提速、断点恢复、校验、分享和回收站。"
 ---
 
 # 北化云盘
@@ -54,6 +54,7 @@ python -B scripts/pan.py download '/资料/报告.pdf' --output 'E:\work\报告.
 python -B scripts/pan.py download '/资料/实验目录' --output 'E:\work\实验目录'
 python -B scripts/pan.py transfers
 python -B scripts/pan.py resume TASK_ID
+python -B scripts/pan.py resume TASK_ID --workers 1
 python -B scripts/pan.py cancel TASK_ID
 python -B scripts/pan.py verify '/资料/数据.zip' --source 'E:\work\数据.zip'
 python -B scripts/pan.py doctor --online
@@ -63,11 +64,13 @@ python -B scripts/pan.py rollback '/资料/报告.pdf' --version VERSION_FROM_LI
 
 正常任务直接使用 `upload/download`，由 [scripts/transfers.py](scripts/transfers.py) 统一处理策略、队列、确认进度、恢复与校验；不需要让使用者提供 upload ID、offset 或编写恢复脚本。上传默认创建父目录；文件或目录目标以 `/` 结尾时，将本地源名称追加到该父目录。目录保留相对路径、空目录和零字节文件，先检查同名冲突。`download-id` 也使用相同的传输管理。
 
-默认策略与官方一致：**50 MiB 及以下流式 multipart，更大文件 10 MiB 分块后提交**。分块先建立空的新会话，再发送文件内容，首个数据块也可恢复；已知会话原位重传相同字节，持续断连或 HTTP 413 时细分失败范围，每原始块最多 512 次请求。multipart 仅在明确 413 且目标未变化时自动切换分块。权限拒绝、内容/offset 不一致或无法证明的提交结果会停止并报告，不能跳过失败块或盲目重发提交。
+沿用官方协议：**50 MiB 及以下流式 multipart，更大文件 10 MiB 分块后提交**。128 MiB 及以上文件自动使用 4 路上传、下载和完整校验，并复用完整消费的连接；无需让使用者选择策略。`upload/download/download-id/verify/resume --workers 1–8` 可调整，网络不稳定时用 `resume TASK_ID --workers 1`。并发不会绕过校园网/VPN或突破服务端总带宽。
+
+分块先建立空的新会话，再发送文件内容，首个数据块也可恢复；已知会话原位重传相同字节，持续断连或 HTTP 413 时细分失败范围，每原始块最多 512 次请求。上传逐个保存已确认范围，全部完成后确认末尾再提交；同一 ID 的并发 offset 契约不一致时结束全部工作线程并切回顺序上传，ID 异常仍停止。multipart 仅在明确 413 且目标未变化时自动切换分块。权限拒绝、内容不一致或无法证明的提交结果会停止并报告，不能跳过失败块或盲目重发提交。
 
 上传任务绑定源文件内容，下载任务固定远端版本；确认进度自动保存在 `%LOCALAPPDATA%\Codex\buct-pan\transfers`，不含认证 token。进程退出、网络中断或取消后，**重跑原命令即可继续**，也可用 `resume TASK_ID` 自动选择原空间。下载原版本被覆盖后仍按原版本恢复；源文件变化则不能恢复旧上传任务。`transfers/transfer/cancel` 只读本地缓存，无校园网时也能查看和取消；恢复传输需要连接网盘。
 
-只有完成核验才返回成功。服务器给出有效 MD5 时核对内容摘要；`md5` 是存储路径时，上传固定已提交版本并完整下载核验，返回实际 MD5/SHA-256。下载按 32 MiB 范围读取、校验已保存前缀、丢弃未确认尾部，最终原子发布。进度写到 stderr，stdout 保持最终 JSON；`--quiet` 隐藏进度。目录部分失败返回非零及父任务 ID，恢复时复用已经完成的文件。
+只有完成核验才返回成功。服务器给出有效 MD5 时核对内容摘要；`md5` 是存储路径时，上传固定已提交版本并完整下载核验，返回实际 MD5/SHA-256。下载按 32 MiB 范围读取，预取结果按连续顺序落盘；校验已保存前缀、丢弃未确认尾部，最终原子发布。读取反复失败时降为顺序读取，不重新提交上传。进度包含速度、预计剩余时间和独立的上传后校验阶段，写到 stderr，stdout 保持最终 JSON；`--quiet` 隐藏进度。目录部分失败返回非零及父任务 ID，恢复时复用已经完成的文件。
 
 上传/下载默认保护同名目标，用户任务已包含覆盖时才传 `--overwrite`。上传覆盖会产生版本；`version` 是服务端编号。`verify --source LOCAL` 可额外完整读取远端并对照本地 MD5/SHA-256；没有可信源摘要时只报告实际摘要和大小/版本一致，不能声称已证明与原始源相同。
 

@@ -45,7 +45,7 @@
       </div>
       <dl class="feature-grid">
         <div><dt>查找与定位</dt><dd>列目录、按标签和后缀筛选，支持全文搜索与目录查找。</dd></div>
-        <div><dt>上传与下载</dt><dd>自动传输文件和目录，断点恢复、校验完整内容并保护同名目标。</dd></div>
+        <div><dt>上传与下载</dt><dd>大包自动并发提速，支持文件和目录、断点恢复及完整内容校验。</dd></div>
         <div><dt>目录与版本</dt><dd>新建、移动、跨空间复制文件，查看并恢复历史版本。</dd></div>
         <div><dt>分享与恢复</dt><dd>生成有有效期的分享，下载或转存分享文件，从回收站恢复。</dd></div>
       </dl>
@@ -119,6 +119,7 @@ python -B scripts/pan.py --group '项目资料' download '/共享资料/实验�
       <details><summary>这是学校官方产品吗？</summary><p>这是个人维护的 agent skill，适配北京化工大学北化云盘。学校提供网盘服务，本仓库提供客户端与使用说明。</p></details>
       <details><summary>约 2T 是个人空间容量吗？</summary><p>约 2T 是本部署已加入群组的共享配额，成员共同使用。个人空间另有配额；群组剩余空间要通过目标群组的 <code>space</code> 查询。</p></details>
       <details><summary>哪些功能已经实测？</summary><p>已在真实网盘的临时目录验证上传、下载、分享、版本恢复和跨空间复制，测试数据已清理。167 个网页 SDK 定义均已整理，119 个有真实请求证据；具体可用条件见<a href="https://github.com/vg188/buct-pan/blob/main/skills/buct-pan/references/live-check.md" target="_blank" rel="noopener noreferrer">验证记录</a>。</p></details>
+      <details><summary>1–2 GB 的大包能提速吗？</summary><p>大包会自动使用多路上传和下载，并核验完整内容，中断后仍可继续。实际速度取决于校园网/VPN和服务端带宽；网络不稳定时，可以让 agent 降为单路继续任务。</p></details>
       <details><summary>需要将 token 配置到介绍页吗？</summary><p>不需要。认证只在本机学校页面进行，agent 从网盘同源页面读取会话。token 不随发布包分发，也不需要复制到聊天里。</p></details>
     </section>
   </main>

@@ -28,6 +28,8 @@ jobs:
         run: python -B skills/buct-pan/scripts/test_pan.py
       - name: Test durable transfers and recovery
         run: python -B skills/buct-pan/scripts/test_transfers.py
+      - name: Test parallel ranges and transfer integrity
+        run: python -B skills/buct-pan/scripts/test_acceleration.py
       - name: Test packaging and site generation
         run: python -B scripts/test_release.py
 

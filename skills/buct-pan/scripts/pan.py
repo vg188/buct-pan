@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import ctypes
 import hashlib
 import http.client
@@ -18,6 +19,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -263,10 +265,29 @@ class Pan:
         identifier(self.root_id)
         self.refresh = refresh
         self.request_secrets = {session.token}
-        self.opener = opener or request.build_opener(SameOriginRedirect())
+        if opener is None:
+            from transport import create_opener
+            opener = create_opener(SameOriginRedirect())
+        self.opener = opener
         if any(not math.isfinite(v) or v <= 0 for v in (timeout, transfer_timeout)):
             raise PanError("接口和传输超时必须是有限的正秒数。")
         self.timeout, self.transfer_timeout = timeout, transfer_timeout
+        self._refresh_lock = threading.RLock()
+        self._refresh_state = {"count": 0}
+        self.verification_workers = None
+
+    def _renew_session(self, previous):
+        # Several ranges can receive the same refusal; renew that session once.
+        with self._refresh_lock:
+            if self.session.token != previous.token:
+                return
+            if self._refresh_state["count"] or self.refresh is None:
+                raise AuthRequired("重新认证后 token 仍被拒绝；请检查账号/服务状态。")
+            self._refresh_state["count"] += 1
+            new = self.refresh()
+            if new.root_id != previous.root_id or (previous.user_id and new.user_id != previous.user_id):
+                raise PanError("重新认证的账号已变化；已停止原操作，请核对目标空间后重新执行。")
+            self.session = new
 
     def transfers(self, *, store=None, progress=None):
         from transfers import TransferManager
@@ -310,6 +331,7 @@ class Pan:
         if timeout is None:
             timeout = self._request_timeout(method, path, data)
         for attempt in range(2):
+            request_session = self.session
             try:
                 headers = {"Accept": "application/json, text/plain, */*"}
                 payload = data
@@ -353,16 +375,13 @@ class Pan:
             except AuthRequired:
                 if attempt or self.refresh is None:
                     raise
-                new = self.refresh()
-                if (new.root_id != self.session.root_id or
-                    (self.session.user_id and new.user_id != self.session.user_id)):
-                    raise PanError("重新认证的账号已变化；已停止原操作，请核对目标空间后重新执行。")
-                self.session = new
+                self._renew_session(request_session)
 
     def api(self, method, path, params=(), data=None):
         # A few deployments return business errors inside an HTTP 200 response.
         for attempt in range(2):
             started = time.monotonic()
+            request_session = self.session
             try:
                 with self._open(method, path, params, data) as response:
                     body = response.read()
@@ -395,10 +414,7 @@ class Pan:
                 except AuthRequired:
                     if attempt or self.refresh is None:
                         raise
-                    new = self.refresh()
-                    if new.root_id != self.session.root_id or (self.session.user_id and new.user_id != self.session.user_id):
-                        raise PanError("重新认证的账号已变化；已停止原操作。")
-                    self.session = new
+                    self._renew_session(request_session)
                     continue
             return value
         raise AuthRequired("重新认证后 token 仍被拒绝；请检查账号/服务状态。")
@@ -572,10 +588,112 @@ class Pan:
             temporary.unlink(missing_ok=True)
         return {"output": str(destination), "bytes": received, "md5": digest.hexdigest()}
 
-    def _verify_download(self, path, size, md5, version, *, meta_id=None):
+    def _check_transfer_cancel(self):
+        pass
+
+    def _verification_progress(self, offset, total, workers=None):
+        pass
+
+    def _verification_range(self, route, version, job, check_stop):
+        offset, count = job
+        temporary = tempfile.SpooledTemporaryFile(max_size=2 * 1024 * 1024)
+        try:
+            for attempt in range(VERIFY_RETRIES + 1):
+                check_stop()
+                self._check_transfer_cancel()
+                temporary.seek(0)
+                temporary.truncate(0)
+                received = 0
+                try:
+                    with self._open("GET", route, {"offset": offset, "bytes": count, "version": version},
+                                    timeout=self.transfer_timeout) as response:
+                        expected = response.headers.get("Content-Length")
+                        if expected is not None and expected != str(count):
+                            raise PanError("校验下载的 Content-Length 与所请求范围不一致。",
+                                           details={"failure_stage": "verification_range"})
+                        while True:
+                            check_stop()
+                            self._check_transfer_cancel()
+                            block = response.read(min(1024 * 1024, count - received + 1))
+                            if not block:
+                                break
+                            received += len(block)
+                            if received > count:
+                                break
+                            temporary.write(block)
+                        if received != count:
+                            raise PanError("校验下载的实际长度与所请求范围不一致。",
+                                           details={"failure_stage": "verification_range"})
+                    temporary.seek(0)
+                    return temporary
+                except (OSError, http.client.HTTPException) as exc:
+                    failure = PanError("已提交文件的校验下载中断；勿重新提交或覆盖。",
+                                       details={"failure_stage": "response", "network_error": type(exc).__name__,
+                                                "network_message": redact(str(exc), self.request_secrets)})
+                except PanError as exc:
+                    failure = exc
+                details = failure.details or {}
+                failure.details = {**details, "verification_offset": offset, "verification_bytes": received,
+                                   "verification_range_bytes": count, "verification_attempt": attempt + 1,
+                                   "timeout_seconds": self.transfer_timeout}
+                transient = failure.status in {500, 502, 503, 504} or (
+                    failure.status is None and details.get("failure_stage") in {"request", "response", "verification_range"})
+                if attempt == VERIFY_RETRIES or not transient:
+                    raise failure
+                time.sleep(min(2 ** attempt, 5))
+        except BaseException:
+            temporary.close()
+            raise
+
+    def _verify_parallel_download(self, route, size, md5, version, workers):
+        from parallel_io import byte_ranges, parallel_jobs
+        digest, sha256, offset = hashlib.md5(), hashlib.sha256(), 0
+
+        def consume(job, temporary):
+            nonlocal offset
+            start, count = job
+            if start != offset:
+                raise PanError("校验范围不是连续的，无法证明上传内容完整。")
+            with temporary:
+                for block in iter(lambda: temporary.read(1024 * 1024), b""):
+                    self._check_transfer_cancel()
+                    digest.update(block)
+                    sha256.update(block)
+            offset += count
+            self._verification_progress(offset, size, workers)
+
+        try:
+            with closing(parallel_jobs(byte_ranges(0, size, VERIFY_RANGE_SIZE), workers,
+                         lambda job, stop: self._verification_range(route, version, job, stop),
+                         tick=self._check_transfer_cancel)) as jobs:
+                for job, temporary in jobs:
+                    consume(job, temporary)
+        except PanError as exc:
+            details = exc.details or {}
+            transient = exc.status in {500, 502, 503, 504} or (
+                exc.status is None and details.get("failure_stage") in {"request", "response", "verification_range"})
+            if not transient:
+                raise
+            workers = 1
+            for job in byte_ranges(offset, size, VERIFY_RANGE_SIZE):
+                consume(job, self._verification_range(route, version, job, lambda: None))
+        if md5 is not None and digest.hexdigest() != md5.lower():
+            raise PanError("已提交文件下载后的 MD5 与本地内容不一致；检查目标文件，勿自动覆盖重传。",
+                           details={"verification_offset": offset, "verified_md5": digest.hexdigest()})
+        return {"upload_verified_by": "download", "verified_md5": digest.hexdigest(),
+                "verified_sha256": sha256.hexdigest(), "verification_bytes": offset, "verification_workers": workers}
+
+    def _verify_download(self, path, size, md5, version, *, meta_id=None, workers=None):
         """Hash the committed version when the server's md5 field is a storage locator."""
+        from parallel_io import select_workers
+        try:
+            selected_workers = select_workers(workers if workers is not None else self.verification_workers, size)
+        except ValueError as exc:
+            raise PanError(str(exc)) from None
         suffix = "/files/" + identifier(meta_id) if meta_id else "/files/p/" + parse.quote(path, safe="")
         route = self.root_url(suffix)
+        if selected_workers > 1:
+            return self._verify_parallel_download(route, size, md5, version, selected_workers)
         digest, sha256, offset = hashlib.md5(), hashlib.sha256(), 0
         while offset < size:
             count = min(VERIFY_RANGE_SIZE, size - offset)
@@ -589,6 +707,7 @@ class Pan:
                             raise PanError("校验下载的 Content-Length 与所请求范围不一致。",
                                            details={"failure_stage": "verification_range"})
                         while True:
+                            self._check_transfer_cancel()
                             block = response.read(min(1024 * 1024, count - received + 1))
                             if not block:
                                 break
@@ -609,6 +728,7 @@ class Pan:
                 else:
                     digest, sha256 = next_digest, next_sha256
                     offset += received
+                    self._verification_progress(offset, size, 1)
                     break
                 details = failure.details or {}
                 failure.details = {**details, "verification_offset": offset, "verification_bytes": received,
@@ -623,7 +743,7 @@ class Pan:
             raise PanError("已提交文件下载后的 MD5 与本地内容不一致；检查目标文件，勿自动覆盖重传。",
                            details={"verification_offset": offset, "verified_md5": digest.hexdigest()})
         return {"upload_verified_by": "download", "verified_md5": digest.hexdigest(),
-                "verified_sha256": sha256.hexdigest(), "verification_bytes": offset}
+                "verified_sha256": sha256.hexdigest(), "verification_bytes": offset, "verification_workers": 1}
 
     def _verify_upload(self, committed, path, size, md5):
         if (not isinstance(committed, dict) or not committed.get("id")
@@ -1271,6 +1391,7 @@ def build_parser():
             item.add_argument("--offset", type=int)
             item.add_argument("--bytes", type=int, dest="nbytes")
             item.add_argument("--version", type=int)
+            item.add_argument("--workers", type=int, help="并发范围数 1–8；默认大文件 4 路，小文件 1 路")
         else:
             item.add_argument("--kind", choices=["preview", "thumbnail", "pdf_preview", "previews"], default="preview")
     video_meta = command("video-meta", "读取视频编码信息，需传入视频文件")
@@ -1290,6 +1411,7 @@ def build_parser():
     upload.add_argument("--chunk-retries", type=int, default=CHUNK_RETRIES,
                         help="已知会话中的同块重试次数，默认 2；持续断连时细分失败范围，0 禁用自动恢复")
     upload.add_argument("--upload-mode", choices=["auto", "multipart", "chunked"], default="auto")
+    upload.add_argument("--workers", type=int, help="并发分块数 1–8；默认大文件 4 路，1 为顺序传输")
     upload.add_argument("--upload-id", help="仅续传已确认状态的上传会话")
     upload.add_argument("--offset", type=int, default=0, help="服务器已确认的总字节数")
     transfers = command("transfers", "查看当前账号的传输任务")
@@ -1298,9 +1420,12 @@ def build_parser():
                         ("cancel", "取消传输并保留已确认进度")]:
         item = command(name, label)
         item.add_argument("task_id")
+        if name == "resume":
+            item.add_argument("--workers", type=int, help="恢复时调整并发数 1–8；默认使用原任务设置")
     verify = command("verify", "完整下载核验远端文件，可与本地源文件对照")
     verify.add_argument("path")
     verify.add_argument("--source", help="可选：与本地源文件的大小、MD5 和 SHA-256 对照")
+    verify.add_argument("--workers", type=int, help="并发校验范围数 1–8；默认大文件 4 路")
     for name, label in [("mkdir", "新建目录"), ("rm", "删除到回收站"),
                         ("publish", "设置文件为已发布"), ("unpublish", "设置文件为未发布")]:
         item = command(name, label)
@@ -1396,12 +1521,19 @@ def dispatch(args, client):
         progress = None if getattr(args, "quiet", False) else ProgressReporter()
         return client.transfers(progress=progress)
 
+    if name in {"upload", "download", "download-id", "verify", "resume"}:
+        from parallel_io import select_workers
+        try:
+            select_workers(args.workers, 0)
+        except ValueError as exc:
+            raise PanError(str(exc)) from None
+
     if name in {"transfers", "transfer", "resume", "cancel"}:
         manager = transfers()
         if name == "transfers":
             return manager.store.list(manager.account, all_tasks=args.all_tasks)
         if name == "resume":
-            return manager.resume(args.task_id)
+            return manager.resume(args.task_id, workers=args.workers)
         if name == "cancel":
             return manager.store.cancel(args.task_id, manager.account)
         task = manager.store.load(args.task_id)
@@ -1418,11 +1550,12 @@ def dispatch(args, client):
         if source and source["bytes"] != size:
             raise PanError("远端大小与本地源文件不一致。")
         expected = source["md5"] if source else metadata["md5"] if valid_md5(metadata.get("md5")) else None
-        result = client._verify_download(args.path, size, expected, metadata["version"], meta_id=metadata.get("id"))
+        result = client._verify_download(args.path, size, expected, metadata["version"], meta_id=metadata.get("id"), workers=args.workers)
         if source and result["verified_sha256"] != source["sha256"]:
             raise PanError("远端 SHA-256 与本地源文件不一致。")
         return {"path": args.path, "version": metadata["version"], "bytes": size,
                 "md5": result["verified_md5"], "sha256": result["verified_sha256"], "verified_by": "download",
+                "verification_workers": result.get("verification_workers", 1),
                 "integrity": "source_md5_sha256" if source else "server_md5" if expected else "size_and_version"}
 
     if name == "space":
@@ -1476,9 +1609,9 @@ def dispatch(args, client):
             if not metadata.get("path"):
                 raise PanError("按 ID 查询的文件没有返回路径；无法固定版本并保存续传状态。")
             return transfers().download(metadata["path"], args.output, offset=args.offset or 0, nbytes=args.nbytes,
-                                        version=args.version, overwrite=args.overwrite)
+                                        version=args.version, overwrite=args.overwrite, workers=args.workers)
         return transfers().download(args.path, args.output, offset=args.offset or 0, nbytes=args.nbytes,
-                                    version=args.version, overwrite=args.overwrite)
+                                    version=args.version, overwrite=args.overwrite, workers=args.workers)
     if name == "preview":
         return client.save_stream(client.file_id_url(args.path, "/" + args.kind), args.output, overwrite=args.overwrite)
     if name == "video-meta":
@@ -1492,12 +1625,15 @@ def dispatch(args, client):
         if not math.isfinite(args.chunk_mib) or args.chunk_mib <= 0:
             raise PanError("分块大小必须是有限的正 MiB 数。")
         if args.upload_id or args.offset:
+            if args.workers is not None and args.workers != 1:
+                raise PanError("手动 upload-id/offset 只使用顺序传输；用普通 upload 自动保存和恢复并发进度。")
+            client.verification_workers = args.workers
             return client.upload(args.local, args.path, overwrite=args.overwrite, parents=args.parents,
                                  chunk_size=int(args.chunk_mib * 1024 * 1024), upload_id=args.upload_id, offset=args.offset,
                                  mode=args.upload_mode, chunk_retries=args.chunk_retries)
         return transfers().upload(args.local, args.path, overwrite=args.overwrite, parents=args.parents,
                                   chunk_size=int(args.chunk_mib * 1024 * 1024), mode=args.upload_mode,
-                                  chunk_retries=args.chunk_retries)
+                                  chunk_retries=args.chunk_retries, workers=args.workers)
     if name == "mkdir":
         return client.mkdir(args.path)
     if name in {"mv", "cp"}:

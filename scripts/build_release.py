@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "https://github.com/vg188/buct-pan"
 HOMEPAGE = "https://h.yourba.top/buct-pan/"
 SKILL_FILES = (
-    "SKILL.md", "agents/openai.yaml", "scripts/pan.py", "scripts/transfers.py",
-    "scripts/test_pan.py", "scripts/test_transfers.py", "references/transfers.md",
+    "SKILL.md", "agents/openai.yaml", "scripts/pan.py", "scripts/transfers.py", "scripts/parallel_io.py", "scripts/transport.py",
+    "scripts/test_pan.py", "scripts/test_transfers.py", "scripts/test_acceleration.py", "references/transfers.md",
     "references/auth.md", "references/api.md", "references/live-check.md", "references/endpoints.json",
 )
 SITE_FILES = ("index.html", "site.css", "site.js", "assets/cli-preview.png")

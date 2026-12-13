@@ -15,6 +15,7 @@ python -B scripts/pan.py download-id FILE_ID --output 'E:\work\数据.zip'
 python -B scripts/pan.py transfers --all
 python -B scripts/pan.py transfer TASK_ID
 python -B scripts/pan.py resume TASK_ID
+python -B scripts/pan.py resume TASK_ID --workers 1
 python -B scripts/pan.py cancel TASK_ID
 python -B scripts/pan.py verify '/资料/数据.zip' --source 'E:\work\数据.zip'
 python -B scripts/pan.py doctor --online
@@ -32,6 +33,7 @@ python -B scripts/pan.py doctor --online
 |---|---|
 | 文件 ≤ 50 MiB | 流式 multipart POST，不把整包读入内存 |
 | 文件 > 50 MiB | 建立新的空会话，默认 10 MiB 原始二进制分块，再提交 |
+| 文件 ≥ 128 MiB | 默认 4 路上传、下载和上传后的完整读取核验 |
 | 首个数据块连接中断 | 已在发送内容前保存 upload ID，按同 ID/offset 重传 |
 | 已知会话部分写入或丢失响应 | 只重发相同字节范围；每片核对 ID/offset |
 | 相同范围持续断连或返回 413 | 逐级细分原字节；每原始块共享 512 次请求预算 |
@@ -46,11 +48,23 @@ python -B scripts/pan.py doctor --online
 
 传输不生成 Base64、远端分卷或需要使用者拼接的文件。`/chunked_upload` 接收原始字节；multipart 包装会把边界写入文件。上传始终保存一个完整的原格式文件。
 
+## 大包提速
+
+正常命令自动选并发：128 MiB 以下默认 1 路，128 MiB 及以上默认 4 路。`upload/download/download-id/verify --workers 1–8` 可指定；目录按每个文件的大小选择，不同时启动多组目录文件。`resume TASK_ID --workers 1` 可降低正在恢复的任务并发，未给参数时沿用原任务设置。手动 `--upload-id/--offset` 的兼容入口只使用顺序上传。
+
+上传工作线程只写同一已知会话中的不同原始范围，每个 HTTP 确认都交给单一协调者保存。`uploaded_ranges` 记录已确认区间，`confirmed_offset` 只表示没有空洞的连续前缀；恢复时保留并跳过后面的已确认区间。全部工作线程结束、区间完整覆盖源文件并再次检查源文件后，重写相同的最后一字节确认最终 offset，再提交一次。相同 ID 的并发 offset 契约不一致时先结束工作线程，再从已确认前缀顺序重写其余内容；会话 ID 变化、明确权限拒绝及内容不一致仍停止。
+
+下载和上传后校验并行预取同一固定版本的 32 MiB 范围，按文件顺序核对和消费。每路预取超过 2 MiB 时暂存到系统临时文件，同时仅保留有界数量的任务；不会把整个 1–2 GiB 文件放入内存。只有完整范围顺序写入并 flush/fsync 后才保存下载前缀，进程退出后的未确认预取不用于拼接。某范围有限读取重试仍失败时，结束全部预取线程并从完整前缀切回顺序读取，提交操作不重放。
+
+`scripts/transport.py` 保留 urllib 的系统代理、默认 HTTPS 证书验证和同源重定向限制。完全消费的响应才返回连接池，部分读取、异常或服务端要求关闭的连接直接丢弃；空闲连接数量及存活时间有界。提交、multipart 和其他新写入建立新连接，已知会话数据块及读取可复用连接；传输层不自动重发任何请求。
+
+并发无法绕过校园网/VPN或提高服务端的总限速。使用默认 4 路先观察，遇到网络拥塞可降到 1–2 路；增加到 8 路不保证更快。完整性校验保持开启，服务器只给存储定位符时仍需要额外完整读取。
+
 ## 持久任务
 
 Windows 状态目录是 `%LOCALAPPDATA%\Codex\buct-pan\transfers`，其他平台使用 `pan.state_dir()` 的当前用户私有目录。任务不保存 token；认证缓存仍单独由 DPAPI 保护。每次确认通过临时文件、flush/fsync 和原子替换落盘，写入失败即停止后续网络写入。操作系统锁防止同一目标被同时传输，进程退出自动释放锁。
 
-任务按账号和空间隔离。上传任务标识包含源文件 SHA-256；下载任务固定版本及范围。记录包含原空间、源/目标、策略、确认偏移、阶段、摘要和必要的子任务。阶段包括准备、分块、multipart、提交、核验、下载、发布和队列；状态包括运行、完成、中断、失败、取消及提交结果不确定。
+任务按账号和空间隔离。上传任务标识包含源文件 SHA-256；下载任务固定版本及范围。记录包含原空间、源/目标、策略、并发数、确认范围/连续前缀、阶段、摘要和必要的子任务。阶段包括准备、分块、multipart、提交、核验、下载、发布和队列；状态包括运行、完成、中断、失败、取消及提交结果不确定。旧版本任务没有范围字段时仍可从原确认前缀恢复。
 
 重新执行原命令即可自动恢复；`resume TASK_ID` 读取原空间和参数，不需要再选择群组。取消通过独立标记通知运行进程，读取、块间和发布前会检查；网络请求本身可能等待当前 socket 超时。确认进度和临时数据保留，下一次用户请求继续时清除取消标记。`transfers/transfer/cancel` 使用当前账号的本地缓存，离线时也可运行；缺少该账号缓存会明确报错。
 
@@ -64,7 +78,7 @@ Windows 状态目录是 `%LOCALAPPDATA%\Codex\buct-pan\transfers`，其他平台
 
 服务器只给存储定位符时，下载返回实际 MD5/SHA-256，并明确 `integrity=size_and_version`；这不等于证明与未知的原始源完全相同。`verify PATH --source LOCAL` 完整下载指定已提交版本，核对本地源大小、MD5 和 SHA-256。没有本地源时报告实际摘要，只有有效服务器摘要才能额外证明内容一致。
 
-stdout 始终是最终 JSON；进度是 stderr 的节流 JSON，`--quiet` 可关闭。multipart 的 `sent_bytes` 是发送量，`bytes` 仍是已确认量；不能把已发送当作已提交。错误保留脱敏原因、阶段、HTTP 状态、网络异常、任务 ID、保存进度和 `resume_command`。目录任何文件未完成都返回非零，同时报告成功与失败条目。
+stdout 始终是最终 JSON；进度是 stderr 的节流 JSON，`--quiet` 可关闭，包含 `workers/speed_mib_s/eta_seconds`。分块上传的 `bytes` 是所有已确认范围的总量，未必等于连续前缀；完整校验阶段显示核验读取量。multipart 的 `sent_bytes` 是发送量，`bytes` 仍是已确认量；不能把已发送当作已提交。结果的 `upload_workers/download_workers/verification_workers` 说明实际使用的并发。错误保留脱敏原因、阶段、HTTP 状态、网络异常、任务 ID、保存进度和 `resume_command`。目录任何文件未完成都返回非零，同时报告成功与失败条目。
 
 结果不确定时，`resume` 只尝试读取和验证；目标尚不存在、摘要不符或后续版本已变化时继续停止。重试次数或等待时间无法解决权限/命名限制，不能据此删除记录或覆盖目标。
 
@@ -79,6 +93,7 @@ manager = client.transfers()
 result = manager.upload(r"E:\work\数据.zip", "/资料/数据.zip")
 manager.download("/资料/数据.zip", r"E:\work\下载的数据.zip")
 manager.resume(result["task_id"])
+# 需要降低恢复任务的并发时：manager.resume(result["task_id"], workers=1)
 ```
 
 将 skill 的 `scripts` 目录加入 Python 模块路径后使用。`Pan` 保留小型 HTTP 客户端接口；应用调用 `Pan.transfers()` 使用持久任务。`store=TaskStore(...)` 可指定隔离状态目录，`progress=callable` 可接入界面进度。已有明确 `--upload-id/--offset` 的旧脚本仍走兼容的底层入口，新任务使用管理接口。
