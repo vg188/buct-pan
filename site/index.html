@@ -33,7 +33,7 @@
         </div>
       </div>
       <figure class="hero-preview">
-        <img src="assets/cli-preview.png" alt="pan.py 实际帮助输出节选，包含认证、群组、列目录、分块上传和空间选择参数。" width="1280" height="960" fetchpriority="high">
+        <img src="assets/cli-preview.png" alt="pan.py 实际帮助输出节选，包含认证、群组、上传下载、恢复、取消和内容核验。" width="1280" height="960" fetchpriority="high">
         <figcaption>来自客户端的实际 <code>--help</code> 输出节选</figcaption>
       </figure>
     </section>
@@ -45,7 +45,7 @@
       </div>
       <dl class="feature-grid">
         <div><dt>查找与定位</dt><dd>列目录、按标签和后缀筛选，支持全文搜索与目录查找。</dd></div>
-        <div><dt>上传与下载</dt><dd>小文件直接上传、大文件分块，流式下载并保护同名目标。</dd></div>
+        <div><dt>上传与下载</dt><dd>自动传输文件和目录，断点恢复、校验完整内容并保护同名目标。</dd></div>
         <div><dt>目录与版本</dt><dd>新建、移动、跨空间复制文件，查看并恢复历史版本。</dd></div>
         <div><dt>分享与恢复</dt><dd>生成有有效期的分享，下载或转存分享文件，从回收站恢复。</dd></div>
       </dl>
@@ -67,7 +67,7 @@
 python -B scripts/pan.py --group '项目资料' space
 python -B scripts/pan.py --group '项目资料' ls / --all
 
-python -B scripts/pan.py --group '项目资料' upload './实验数据.zip' '/共享资料/实验数据.zip' --parents
+python -B scripts/pan.py --group '项目资料' upload './实验数据.zip' '/共享资料/实验数据.zip'
 
 python -B scripts/pan.py --group '项目资料' download '/共享资料/实验数据.zip' --output './实验数据.zip'</code></pre>
           <p class="note">在 skill 目录执行，将示例群组名称与文件路径换成自己的。</p>

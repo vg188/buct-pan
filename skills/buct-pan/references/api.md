@@ -69,11 +69,13 @@
 | GET `/roots/{rid}/files/zip_download` | 重复 meta_id；没有单个 mid 路径段 | `zip --meta-id M1 --meta-id M2 --output LOCAL` |
 | GET `.../{mid}/revisions` | offset/limit；返回实际 version | `versions PATH --all` |
 
-下载按路径时，客户端使用 `/files/p` 加 `quote(absolute_path,safe='/')`，例如 `/files/p/资料/a.txt`；把完整路径编码为单段的网页形式也已验证。`offset=5&bytes=5` 获取第 5–9 字节，bytes 是长度，不能用范围字符串。历史版本须使用版本列表返回的 version。
+默认 `download/download-id` 先获取元数据，再按文件 ID 固定版本读取，与官方网页一致。部分未编码路径的请求实测持续断连，同一文件的 ID 接口和完整编码路径可用；缺少 ID 时管理接口使用 `/files/p/` 加 `quote(absolute_path,safe='')`。`offset=5&bytes=5` 获取第 5–9 字节，bytes 是长度，不能用范围字符串。历史版本须使用版本列表返回的 version。
 
-下载流式写入同目录临时文件，核对 Content-Length 后原子发布，默认不覆盖本地文件。预览必须核对实际格式；不能只凭 MIME 或 `.pdf` 名称判断完成了转换。
+下载管理接口按范围确认和保存进度，核验已有前缀后续传并原子发布，默认不覆盖本地文件；目录保持结构和版本清单。预览、ZIP 和匿名分享的流式读取支持有限 GET 重试，不保存账号传输任务。预览必须核对实际格式；不能只凭 MIME 或 `.pdf` 名称判断完成了转换。详情见 [传输说明](transfers.md)。
 
 ## 上传：对照真实官方网页
+
+本节描述底层协议。默认 CLI 另由 [传输管理](transfers.md) 保存会话、确认进度与提交阶段；分块先以零字节 body 建立一个新的会话，拿到并保存 ID 后才发送首个文件数据块，绝不对已有 ID 空 POST 查询状态。一般任务不需要手工处理 ID 和偏移。
 
 默认 `auto` 完全采用当前网页的分界：文件 **<= 52428800 字节（50 MiB）** 用 multipart POST；更大用 **10485760 字节（10 MiB）** 分块。显式 `--upload-mode chunked` 可用于小文件或续传，`multipart` 不能续传分块会话。零字节文件两种方式均已实测。
 

@@ -270,6 +270,31 @@ class FileTests(unittest.TestCase):
             self.assertEqual(output.read_bytes(), b"original")
             self.assertEqual(list(Path(folder).glob("*.part")), [])
 
+    def test_raw_stream_retries_a_partial_response_without_appending_failed_bytes(self):
+        class Interrupted(Response):
+            def read(self, size=-1):
+                if self.buffer.tell():
+                    raise ConnectionResetError("fixture")
+                return super().read(min(size, 2))
+        opener = Opener(Interrupted(raw=b"abcdef", length=6), Response(raw=b"abcdef", length=6))
+        with tempfile.TemporaryDirectory() as folder, patch("pan.time.sleep"):
+            output = Path(folder) / "output.bin"
+            output.write_bytes(b"original")
+            result = pan.Pan(SESSION, opener=opener).save_stream("/fixture", output, overwrite=True)
+            self.assertEqual(output.read_bytes(), b"abcdef")
+            self.assertEqual(result["bytes"], 6)
+        self.assertEqual(len(opener.requests), 2)
+
+    def test_raw_stream_explicit_refusal_is_not_retried(self):
+        opener = Opener(http_error(403, {"message": "fixture"}))
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "output.bin"
+            output.write_bytes(b"original")
+            with self.assertRaises(pan.PanError):
+                pan.Pan(SESSION, opener=opener).save_stream("/fixture", output, overwrite=True)
+            self.assertEqual(output.read_bytes(), b"original")
+        self.assertEqual(len(opener.requests), 1)
+
     def test_zip_uses_fixed_route_and_repeated_meta_id(self):
         opener = Opener(Response(raw=b"fixture zip", length=11))
         with tempfile.TemporaryDirectory() as folder:

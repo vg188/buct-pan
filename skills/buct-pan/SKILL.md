@@ -1,6 +1,6 @@
 ---
 name: buct-pan
-description: "学校网盘 skill。管理个人文件、约 2T 群组空间、上传下载、分享和回收站。"
+description: "学校网盘 skill。管理个人和群组文件，自动上传下载文件或目录、断点恢复、校验、分享和回收站。"
 ---
 
 # 北化云盘
@@ -47,25 +47,31 @@ python -B scripts/pan.py find '实验报告' --path '/资料' --max-folders 100
 ## 上传下载
 
 ```powershell
-python -B scripts/pan.py upload 'E:\work\报告.pdf' '/资料/报告.pdf' --parents
-python -B scripts/pan.py --transfer-timeout 600 upload 'E:\work\数据.zip' '/资料/数据.zip' --upload-mode chunked --chunk-mib 1
+python -B scripts/pan.py upload 'E:\work\报告.pdf' '/资料/报告.pdf'
+python -B scripts/pan.py upload 'E:\work\数据.zip' '/资料/数据.zip'
+python -B scripts/pan.py upload 'E:\work\实验目录' '/资料/实验目录'
 python -B scripts/pan.py download '/资料/报告.pdf' --output 'E:\work\报告.pdf'
-python -B scripts/pan.py download '/资料/a.bin' --offset 0 --bytes 16 --output 'E:\work\part.bin'
+python -B scripts/pan.py download '/资料/实验目录' --output 'E:\work\实验目录'
+python -B scripts/pan.py transfers
+python -B scripts/pan.py resume TASK_ID
+python -B scripts/pan.py cancel TASK_ID
+python -B scripts/pan.py verify '/资料/数据.zip' --source 'E:\work\数据.zip'
+python -B scripts/pan.py doctor --online
 python -B scripts/pan.py versions '/资料/报告.pdf' --all
 python -B scripts/pan.py rollback '/资料/报告.pdf' --version VERSION_FROM_LIST
 ```
 
-默认 `--upload-mode auto` 对齐实际网页：**50 MiB 及以下用 multipart POST，更大文件用 10 MiB 分块 + commit**。零字节文件两种方式都已验证。multipart 流式发送并允许服务端的 `text/plain` JSON 响应；不要改成直接 PUT。`--upload-mode chunked` 可用于明确要求的分块/续传，`--chunk-mib` 可调小。
+正常任务直接使用 `upload/download`，由 [scripts/transfers.py](scripts/transfers.py) 统一处理策略、队列、确认进度、恢复与校验；不需要让使用者提供 upload ID、offset 或编写恢复脚本。上传默认创建父目录；文件或目录目标以 `/` 结尾时，将本地源名称追加到该父目录。目录保留相对路径、空目录和零字节文件，先检查同名冲突。`download-id` 也使用相同的传输管理。
 
-`--timeout` 默认 60 秒，`--transfer-timeout` 默认 300 秒；它们控制请求的 socket 等待，后者用于上传块、提交及下载，不是整个文件的总时长。每块核对服务器 upload ID/offset，提交后核对大小和 MD5。大包的服务器 `md5` 字段可能是存储路径；这时脚本固定已提交的 version，按 32 MiB 范围流式下载全部内容，计算 MD5 和 SHA-256，确认 MD5 与本地一致后才返回成功。校验下载增加一次完整读取的流量，单个范围最多重试 2 次；失败保留已提交文件，不自动覆盖或重新提交。
+默认策略与官方一致：**50 MiB 及以下流式 multipart，更大文件 10 MiB 分块后提交**。分块先建立空的新会话，再发送文件内容，首个数据块也可恢复；已知会话原位重传相同字节，持续断连或 HTTP 413 时细分失败范围，每原始块最多 512 次请求。multipart 仅在明确 413 且目标未变化时自动切换分块。权限拒绝、内容/offset 不一致或无法证明的提交结果会停止并报告，不能跳过失败块或盲目重发提交。
 
-上传/下载默认保护同名目标，用户任务已包含覆盖时才传 `--overwrite`。上传覆盖会产生版本，`version` 是服务端编号，不能用列表序号或假设从 1 开始。
+上传任务绑定源文件内容，下载任务固定远端版本；确认进度自动保存在 `%LOCALAPPDATA%\Codex\buct-pan\transfers`，不含认证 token。进程退出、网络中断或取消后，**重跑原命令即可继续**，也可用 `resume TASK_ID` 自动选择原空间。下载原版本被覆盖后仍按原版本恢复；源文件变化则不能恢复旧上传任务。`transfers/transfer/cancel` 只读本地缓存，无校园网时也能查看和取消；恢复传输需要连接网盘。
 
-分块请求保留原始二进制 body，并对齐网页的 `application/x-www-form-urlencoded` 请求头。服务端已实测按绝对 offset 写入：**已拿到 upload ID 时，同一 ID、同一 offset、同一字节块可安全覆盖重传**，包括上一块部分写入或响应丢失。连接中断及 500/502/503/504 默认最多重试 2 次；若已知会话对相同二进制范围持续关闭连接，则只把失败范围逐级细分，极小范围可到单字节，每个原始块最多 512 次请求。每片确认 ID/offset 后才继续，最终必须核对大小和 MD5。`--chunk-retries 0` 禁用自动恢复；首块没有 ID、明确 400/403/404/413、会话/offset 异常均停止。
+只有完成核验才返回成功。服务器给出有效 MD5 时核对内容摘要；`md5` 是存储路径时，上传固定已提交版本并完整下载核验，返回实际 MD5/SHA-256。下载按 32 MiB 范围读取、校验已保存前缀、丢弃未确认尾部，最终原子发布。进度写到 stderr，stdout 保持最终 JSON；`--quiet` 隐藏进度。目录部分失败返回非零及父任务 ID，恢复时复用已经完成的文件。
 
-不要在失败后直接跳过该块，也不要把大包改成整包 multipart；约 1.7 GiB 样本的后者已被 HTTP 413 拒绝。`/chunked_upload` 会将 multipart 边界也写入文件，不能用 multipart 包装分块。恢复仍生成原格式的完整文件，不生成 Base64 或需要拼接的远端分卷。
+上传/下载默认保护同名目标，用户任务已包含覆盖时才传 `--overwrite`。上传覆盖会产生版本；`version` 是服务端编号。`verify --source LOCAL` 可额外完整读取远端并对照本地 MD5/SHA-256；没有可信源摘要时只报告实际摘要和大小/版本一致，不能声称已证明与原始源相同。
 
-上传错误保留 `phase/upload_id/confirmed_offset/chunk_attempt/timeout_seconds/network_error` 和脱敏响应摘要。分块阶段失败时，可用**同一未改变的源文件**、原 ID 和最后确认的 `--offset N` 重新发送失败范围；不能混用其他文件或上传会话。GET 上传状态实测 404，空 POST 会改变 offset，均不能用作状态查询。提交或 multipart 响应中断时，脚本只读取一次目标元数据，结合有效 MD5 或固定版本的完整下载，大小、内容及新版本能证明成功才返回 `upload_reconciled=true`，否则停止。下载核验成功另返回 `upload_verified_by=download`、`verified_md5/verified_sha256/verification_bytes`；服务器原 `md5` 字段保留原值。协议细节见 [API 说明](references/api.md)。
+普通请求等待默认 60 秒，传输等待默认 300 秒，用全局 `--timeout/--transfer-timeout` 调整；它们不是整个任务的总时长。特殊策略、任务状态、Python 调用及错误恢复见 [传输说明](references/transfers.md)；底层协议见 [API 说明](references/api.md)。
 
 ## 群组文件与跨空间复制
 

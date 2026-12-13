@@ -1,4 +1,4 @@
 interface:
   display_name: "北化云盘"
-  short_description: "通过浏览器认证管理学校网盘文件、约 2T 群组空间、分享和回收站"
+  short_description: "管理学校网盘和群组文件，自动传输目录、断点恢复、完整性核验、分享和回收站"
   default_prompt: "使用 $buct-pan 操作学校内部网盘；需要登录时打开浏览器，让我完成学校统一身份认证。"

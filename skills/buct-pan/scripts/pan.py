@@ -23,6 +23,10 @@ from collections import deque
 from dataclasses import dataclass, field
 from urllib import error, parse, request
 
+if __name__ == "__main__":
+    # The managed facade imports this same module; keep a single PanError class.
+    sys.modules.setdefault("pan", sys.modules[__name__])
+
 ORIGIN = "https://pan.buct.edu.cn"
 BASE = ORIGIN + "/v1"
 DEFAULT_CDP = "http://127.0.0.1:9333"
@@ -240,6 +244,18 @@ class MultipartBody:
         yield self.suffix
 
 
+def publish_file(source, destination, *, overwrite):
+    """Publish a same-directory temporary file while preserving concurrent destinations."""
+    if overwrite:
+        os.replace(source, destination)
+    elif os.name == "nt":
+        # Windows rename fails if the destination exists and also works on exFAT.
+        os.rename(source, destination)
+    else:
+        os.link(source, destination)
+        source.unlink()
+
+
 class Pan:
     def __init__(self, session, root_id=None, *, refresh=None, opener=None, timeout=60, transfer_timeout=300):
         self.session = session
@@ -251,6 +267,10 @@ class Pan:
         if any(not math.isfinite(v) or v <= 0 for v in (timeout, transfer_timeout)):
             raise PanError("接口和传输超时必须是有限的正秒数。")
         self.timeout, self.transfer_timeout = timeout, transfer_timeout
+
+    def transfers(self, *, store=None, progress=None):
+        from transfers import TransferManager
+        return TransferManager(self, store=store, progress=progress)
 
     def _url(self, path, params=()):
         values = list(params.items()) if isinstance(params, dict) else list(params)
@@ -511,23 +531,39 @@ class Pan:
         temporary = Path(name)
         digest, received = hashlib.md5(), 0
         try:
-            with os.fdopen(descriptor, "wb") as stream, self._open("GET", route, params, timeout=self.transfer_timeout) as response:
-                expected = response.headers.get("Content-Length")
-                while True:
-                    block = response.read(1024 * 1024)
-                    if not block:
+            with os.fdopen(descriptor, "wb") as stream:
+                for attempt in range(VERIFY_RETRIES + 1):
+                    stream.seek(0)
+                    stream.truncate(0)
+                    digest, received = hashlib.md5(), 0
+                    try:
+                        with self._open("GET", route, params, timeout=self.transfer_timeout) as response:
+                            expected = response.headers.get("Content-Length")
+                            while True:
+                                block = response.read(1024 * 1024)
+                                if not block:
+                                    break
+                                stream.write(block)
+                                digest.update(block)
+                                received += len(block)
+                            if expected is not None and (not expected.isdecimal() or received != int(expected)):
+                                raise PanError("下载长度与 Content-Length 不一致；保留原有文件。",
+                                               details={"failure_stage": "response"})
+                    except (OSError, http.client.HTTPException) as exc:
+                        failure = PanError("下载响应中断；保留原有目标文件。",
+                                           details={"failure_stage": "response", "network_error": type(exc).__name__})
+                    except PanError as exc:
+                        failure = exc
+                    else:
                         break
-                    stream.write(block)
-                    digest.update(block)
-                    received += len(block)
-                if expected is not None and received != int(expected):
-                    raise PanError("下载长度与 Content-Length 不一致；保留原有文件，需重新下载。")
-            if overwrite:
-                os.replace(temporary, destination)
-            else:
-                # Atomic publication without overwriting a file created during the download.
-                os.link(temporary, destination)
-                temporary.unlink()
+                    retryable = failure.status in {500, 502, 503, 504} or (
+                        failure.status is None and (failure.details or {}).get("failure_stage") in {"request", "response"})
+                    failure.details = {**(failure.details or {}), "download_attempt": attempt + 1,
+                                       "timeout_seconds": self.transfer_timeout}
+                    if attempt == VERIFY_RETRIES or not retryable:
+                        raise failure
+                    time.sleep(min(2 ** attempt, 5))
+            publish_file(temporary, destination, overwrite=overwrite)
         except PanError:
             raise
         except Exception:
@@ -536,9 +572,10 @@ class Pan:
             temporary.unlink(missing_ok=True)
         return {"output": str(destination), "bytes": received, "md5": digest.hexdigest()}
 
-    def _verify_download(self, path, size, md5, version):
+    def _verify_download(self, path, size, md5, version, *, meta_id=None):
         """Hash the committed version when the server's md5 field is a storage locator."""
-        route = self.root_url("/files/p" + parse.quote(path, safe="/"))
+        suffix = "/files/" + identifier(meta_id) if meta_id else "/files/p/" + parse.quote(path, safe="")
+        route = self.root_url(suffix)
         digest, sha256, offset = hashlib.md5(), hashlib.sha256(), 0
         while offset < size:
             count = min(VERIFY_RANGE_SIZE, size - offset)
@@ -582,7 +619,7 @@ class Pan:
                 if attempt == VERIFY_RETRIES or not transient:
                     raise failure
                 time.sleep(min(2 ** attempt, 5))
-        if digest.hexdigest() != md5:
+        if md5 is not None and digest.hexdigest() != md5.lower():
             raise PanError("已提交文件下载后的 MD5 与本地内容不一致；检查目标文件，勿自动覆盖重传。",
                            details={"verification_offset": offset, "verified_md5": digest.hexdigest()})
         return {"upload_verified_by": "download", "verified_md5": digest.hexdigest(),
@@ -606,7 +643,7 @@ class Pan:
                                details={"phase": "committed", "path": path, "meta_id": committed.get("id"),
                                         "result_uncertain": True})
             try:
-                verification = self._verify_download(path, size, md5, version)
+                verification = self._verify_download(path, size, md5, version, meta_id=committed["id"])
             except PanError as exc:
                 exc.details = {**(exc.details or {}), "phase": "committed", "path": path,
                                "meta_id": committed.get("id"), "upload_verified_by": "download",
@@ -1157,6 +1194,7 @@ def build_parser():
     parser.add_argument("--auth-timeout", type=int, default=600, help="等待用户认证的秒数")
     parser.add_argument("--timeout", type=float, default=60, help="普通 API 请求超时秒数，默认 60")
     parser.add_argument("--transfer-timeout", type=float, default=300, help="每块上传、提交及下载超时秒数，默认 300")
+    parser.add_argument("--quiet", action="store_true", help="不显示传输进度；标准输出仍是最终 JSON")
     commands = parser.add_subparsers(dest="command", required=True)
 
     def command(name, help_text):
@@ -1167,6 +1205,9 @@ def build_parser():
         item.add_argument("--limit", type=int, default=100)
         item.add_argument("--all", action="store_true", dest="all_pages")
         return item
+
+    doctor = command("doctor", "检查运行环境、浏览器和缓存；不打开登录窗口")
+    doctor.add_argument("--online", action="store_true", help="同时检查校园网连接和已缓存的认证状态")
 
     auth = command("auth", "获取/检查/清除本地认证会话")
     mode = auth.add_mutually_exclusive_group()
@@ -1220,7 +1261,8 @@ def build_parser():
     find.add_argument("--path", default="/")
     find.add_argument("--max-folders", type=int, default=200)
     find.add_argument("--max-results", type=int, default=1000)
-    for name, label in [("download", "流式下载"), ("download-id", "按文件 ID 流式下载"), ("preview", "保存预览/缩略图")]:
+    for name, label in [("download", "下载文件或整个目录；固定版本、保存进度及恢复"),
+                        ("download-id", "按文件 ID 下载；固定版本及自动恢复"), ("preview", "保存预览/缩略图")]:
         item = command(name, label)
         item.add_argument("meta_id" if name == "download-id" else "path")
         item.add_argument("--output", required=True)
@@ -1238,17 +1280,27 @@ def build_parser():
     zip_command.add_argument("--meta-id", action="append", required=True)
     zip_command.add_argument("--output", required=True)
     zip_command.add_argument("--overwrite", action="store_true")
-    upload = command("upload", "官方兼容上传；50 MiB 及以下 multipart，其余分块，默认不覆盖")
+    upload = command("upload", "上传文件或整个目录；自动选择策略、保存进度及恢复，默认不覆盖")
     upload.add_argument("local")
     upload.add_argument("path")
     upload.add_argument("--overwrite", action="store_true")
-    upload.add_argument("--parents", action="store_true")
+    upload.add_argument("--parents", action=argparse.BooleanOptionalAction, default=True,
+                        help="自动创建需要的父目录（默认开启）；--no-parents 要求父目录已存在")
     upload.add_argument("--chunk-mib", type=float, default=10)
     upload.add_argument("--chunk-retries", type=int, default=CHUNK_RETRIES,
                         help="已知会话中的同块重试次数，默认 2；持续断连时细分失败范围，0 禁用自动恢复")
     upload.add_argument("--upload-mode", choices=["auto", "multipart", "chunked"], default="auto")
     upload.add_argument("--upload-id", help="仅续传已确认状态的上传会话")
     upload.add_argument("--offset", type=int, default=0, help="服务器已确认的总字节数")
+    transfers = command("transfers", "查看当前账号的传输任务")
+    transfers.add_argument("--all", action="store_true", dest="all_tasks")
+    for name, label in [("transfer", "查看一个传输任务"), ("resume", "恢复传输；自动选择原空间、会话和偏移"),
+                        ("cancel", "取消传输并保留已确认进度")]:
+        item = command(name, label)
+        item.add_argument("task_id")
+    verify = command("verify", "完整下载核验远端文件，可与本地源文件对照")
+    verify.add_argument("path")
+    verify.add_argument("--source", help="可选：与本地源文件的大小、MD5 和 SHA-256 对照")
     for name, label in [("mkdir", "新建目录"), ("rm", "删除到回收站"),
                         ("publish", "设置文件为已发布"), ("unpublish", "设置文件为未发布")]:
         item = command(name, label)
@@ -1339,6 +1391,40 @@ def dispatch(args, client):
     def page(fetch):
         return client.paged(fetch, offset=args.offset, limit=args.limit, all_pages=args.all_pages)
 
+    def transfers():
+        from transfers import ProgressReporter
+        progress = None if getattr(args, "quiet", False) else ProgressReporter()
+        return client.transfers(progress=progress)
+
+    if name in {"transfers", "transfer", "resume", "cancel"}:
+        manager = transfers()
+        if name == "transfers":
+            return manager.store.list(manager.account, all_tasks=args.all_tasks)
+        if name == "resume":
+            return manager.resume(args.task_id)
+        if name == "cancel":
+            return manager.store.cancel(args.task_id, manager.account)
+        task = manager.store.load(args.task_id)
+        if task is None or task.get("account") != manager.account:
+            raise PanError("当前账号没有这个传输任务。")
+        return manager.store.summary(task)
+    if name == "verify":
+        from transfers import fingerprint, valid_md5
+        metadata = client.meta(args.path)
+        if metadata.get("is_dir") or type(metadata.get("size", {}).get("bytes")) is not int or metadata.get("version") is None:
+            raise PanError("完整核验需要带大小和版本的远端文件。")
+        source = fingerprint(Path(args.source).expanduser().absolute()) if args.source else None
+        size = metadata["size"]["bytes"]
+        if source and source["bytes"] != size:
+            raise PanError("远端大小与本地源文件不一致。")
+        expected = source["md5"] if source else metadata["md5"] if valid_md5(metadata.get("md5")) else None
+        result = client._verify_download(args.path, size, expected, metadata["version"], meta_id=metadata.get("id"))
+        if source and result["verified_sha256"] != source["sha256"]:
+            raise PanError("远端 SHA-256 与本地源文件不一致。")
+        return {"path": args.path, "version": metadata["version"], "bytes": size,
+                "md5": result["verified_md5"], "sha256": result["verified_sha256"], "verified_by": "download",
+                "integrity": "source_md5_sha256" if source else "server_md5" if expected else "size_and_version"}
+
     if name == "space":
         return client.space(real_time=args.real_time)
     if name == "user":
@@ -1386,11 +1472,13 @@ def dispatch(args, client):
         if (args.offset is not None and args.offset < 0) or (args.nbytes is not None and args.nbytes < 0):
             raise PanError("下载 offset/bytes 必须 >= 0；bytes 是长度，不能传 start-end。")
         if name == "download-id":
-            return client.save_stream(client.root_url("/files/" + identifier(args.meta_id)), args.output, {
-                "offset": args.offset, "bytes": args.nbytes, "version": args.version,
-            }, overwrite=args.overwrite)
-        return client.download(args.path, args.output, offset=args.offset, nbytes=args.nbytes,
-                               version=args.version, overwrite=args.overwrite)
+            metadata = client.meta_id(args.meta_id)
+            if not metadata.get("path"):
+                raise PanError("按 ID 查询的文件没有返回路径；无法固定版本并保存续传状态。")
+            return transfers().download(metadata["path"], args.output, offset=args.offset or 0, nbytes=args.nbytes,
+                                        version=args.version, overwrite=args.overwrite)
+        return transfers().download(args.path, args.output, offset=args.offset or 0, nbytes=args.nbytes,
+                                    version=args.version, overwrite=args.overwrite)
     if name == "preview":
         return client.save_stream(client.file_id_url(args.path, "/" + args.kind), args.output, overwrite=args.overwrite)
     if name == "video-meta":
@@ -1403,9 +1491,13 @@ def dispatch(args, client):
     if name == "upload":
         if not math.isfinite(args.chunk_mib) or args.chunk_mib <= 0:
             raise PanError("分块大小必须是有限的正 MiB 数。")
-        return client.upload(args.local, args.path, overwrite=args.overwrite, parents=args.parents,
-                             chunk_size=int(args.chunk_mib * 1024 * 1024), upload_id=args.upload_id, offset=args.offset,
-                             mode=args.upload_mode, chunk_retries=args.chunk_retries)
+        if args.upload_id or args.offset:
+            return client.upload(args.local, args.path, overwrite=args.overwrite, parents=args.parents,
+                                 chunk_size=int(args.chunk_mib * 1024 * 1024), upload_id=args.upload_id, offset=args.offset,
+                                 mode=args.upload_mode, chunk_retries=args.chunk_retries)
+        return transfers().upload(args.local, args.path, overwrite=args.overwrite, parents=args.parents,
+                                  chunk_size=int(args.chunk_mib * 1024 * 1024), mode=args.upload_mode,
+                                  chunk_retries=args.chunk_retries)
     if name == "mkdir":
         return client.mkdir(args.path)
     if name in {"mv", "cp"}:
@@ -1528,6 +1620,39 @@ def emit(value, secrets=()):
     print(json.dumps(redact(value, secrets), ensure_ascii=False, indent=2))
 
 
+def diagnose(args):
+    import importlib.util
+    cached = SessionCache().load()
+    browser_connected = False
+    try:
+        cdp_info(args.cdp)
+        browser_connected = True
+    except (OSError, ValueError):
+        pass
+    playwright = importlib.util.find_spec("playwright") is not None
+    result = {"python_version": sys.version.split()[0], "python_supported": sys.version_info >= (3, 11),
+              "playwright_available": playwright, "browser_connected": browser_connected,
+              "cached_session": cached is not None, "authenticated": None,
+              "task_storage": str(state_dir() / "transfers"), "online_checked": args.online}
+    if not playwright:
+        result["install_dependency"] = "python -m pip install playwright"
+    if args.online:
+        try:
+            if cached:
+                Pan(cached, timeout=args.timeout).space()
+                result.update(network_reachable=True, authenticated=True)
+            else:
+                with request.build_opener(SameOriginRedirect()).open(BASE + "/clients/list_distinct_clients", timeout=args.timeout):
+                    pass
+                result.update(network_reachable=True, authenticated=False)
+        except (PanError, OSError, error.URLError) as exc:
+            status = getattr(exc, "status", getattr(exc, "code", None))
+            result.update(network_reachable=isinstance(status, int),
+                          authenticated=False if isinstance(exc, AuthRequired) or not cached else None,
+                          network_status=status if isinstance(status, (int, str)) else None)
+    return result
+
+
 def main(argv=None):
     secrets = []
     try:
@@ -1538,6 +1663,9 @@ def main(argv=None):
             raise PanError("接口和传输超时必须是有限的正秒数。")
         if args.command == "api-catalog":
             emit(api_catalog(args))
+            return 0
+        if args.command == "doctor":
+            emit(diagnose(args))
             return 0
         if args.command in {"share-meta", "share-ls", "share-download", "share-zip", "share-preview"}:
             shared = SharedPan(args.share, timeout=args.timeout, transfer_timeout=args.transfer_timeout)
@@ -1551,6 +1679,12 @@ def main(argv=None):
         cached = cache.load()
         if cached:
             secrets.append(cached.token)
+        if args.command in {"transfers", "transfer", "cancel"}:
+            if cached is None:
+                raise AuthRequired("没有当前账号的缓存；先完成 auth，再查看或取消该账号的本地传输任务。")
+            emit(dispatch(args, Pan(cached, args.root_id, timeout=args.timeout,
+                                   transfer_timeout=args.transfer_timeout)), secrets)
+            return 0
         if args.command == "auth":
             if args.clear_cache:
                 cache.clear()
