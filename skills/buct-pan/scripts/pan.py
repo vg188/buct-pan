@@ -27,6 +27,8 @@ BASE = ORIGIN + "/v1"
 DEFAULT_CDP = "http://127.0.0.1:9333"
 MULTIPART_LIMIT = 50 * 1024 * 1024
 CHUNK_SIZE = 10 * 1024 * 1024
+CHUNK_RETRIES = 2
+CHUNK_ADAPTIVE_REQUESTS = 512
 
 
 class PanError(Exception):
@@ -267,16 +269,23 @@ class Pan:
         message = value.get("message") if isinstance(value, dict) else None
         if status == 401 or str(code) == "4010000":
             raise AuthRequired("网盘 token 无效或已过期。", status=status, code=code)
-        if status == 404:
+        if status == 404 and not message:
             message = "资源或接口不存在（404）；核对 root_id、源路径和 HTTP 方法。"
+        if status == 413 and not message:
+            message = "网盘或网关拒绝了本次请求体（413）；大文件应使用分块上传，不要改为整包 multipart。"
         raise PanError(redact(str(message or f"网盘返回 HTTP {status}。"), self.request_secrets),
-                       status=status, code=code)
+                       status=status, code=code,
+                       details={"response_excerpt": redact(body[:1024].decode("utf-8", "replace"), self.request_secrets)}
+                       if not isinstance(value, dict) or not value else None)
+
+    def _request_timeout(self, method, path, data):
+        transfer = path in {"/chunked_upload", "/fileops/commit_chunked_upload"} or (
+            method == "POST" and "/files/" in path and isinstance(data, MultipartBody))
+        return self.transfer_timeout if transfer else self.timeout
 
     def _open(self, method, path, params=(), data=None, *, timeout=None):
         if timeout is None:
-            transfer = path in {"/chunked_upload", "/fileops/commit_chunked_upload"} or (
-                method == "POST" and "/files/" in path and isinstance(data, MultipartBody))
-            timeout = self.transfer_timeout if transfer else self.timeout
+            timeout = self._request_timeout(method, path, data)
         for attempt in range(2):
             try:
                 headers = {"Accept": "application/json, text/plain, */*"}
@@ -287,20 +296,37 @@ class Pan:
                     headers["Content-Type"] = "application/json;charset=UTF-8"
                     payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
                 elif data is not None:
-                    headers["Content-Type"] = "application/octet-stream"
+                    # The live web uploader sends raw slices with Axios's form header.
+                    headers["Content-Type"] = ("application/x-www-form-urlencoded"
+                                               if path == "/chunked_upload" else "application/octet-stream")
                 req = request.Request(self._url(path, params), data=payload, method=method, headers=headers)
                 started = time.monotonic()
                 try:
                     return self.opener.open(req, timeout=timeout)
                 except error.HTTPError as exc:
                     try:
-                        body = exc.read(65536)
+                        try:
+                            body = exc.read(65536)
+                        except (OSError, http.client.HTTPException):
+                            body = b""
                     finally:
                         exc.close()
-                    self._api_error(exc.code, body)
-                except (error.URLError, TimeoutError, socket.timeout, ConnectionError, OSError, http.client.HTTPException):
-                    raise PanError("网盘连接失败或超时；检查校园网/VPN和证书。请求结果不确定时不要重复写入。",
-                                   details={"timeout_seconds": timeout, "elapsed_seconds": round(time.monotonic() - started, 3)}) from None
+                    try:
+                        self._api_error(exc.code, body)
+                    except PanError as failure:
+                        failure.details = {**(failure.details or {}), "method": method, "route": path,
+                                           "response_content_type": exc.headers.get("Content-Type"),
+                                           "timeout_seconds": timeout,
+                                           "elapsed_seconds": round(time.monotonic() - started, 3)}
+                        raise
+                except (error.URLError, TimeoutError, socket.timeout, ConnectionError, OSError, http.client.HTTPException) as exc:
+                    reason = getattr(exc, "reason", exc)
+                    raise PanError("网盘连接中断或超时；检查校园网/VPN和证书。写入结果需要核对。",
+                                   details={"method": method, "route": path, "failure_stage": "request",
+                                            "network_error": type(reason).__name__,
+                                            "network_message": redact(str(reason), self.request_secrets),
+                                            "timeout_seconds": timeout,
+                                            "elapsed_seconds": round(time.monotonic() - started, 3)}) from None
             except AuthRequired:
                 if attempt or self.refresh is None:
                     raise
@@ -313,18 +339,36 @@ class Pan:
     def api(self, method, path, params=(), data=None):
         # A few deployments return business errors inside an HTTP 200 response.
         for attempt in range(2):
+            started = time.monotonic()
             try:
                 with self._open(method, path, params, data) as response:
                     body = response.read()
-            except (OSError, http.client.HTTPException):
-                raise PanError("接口响应读取中断；写入结果需要先核对，不能自动重放。") from None
+            except (OSError, http.client.HTTPException) as exc:
+                raise PanError("接口响应读取中断；写入结果需要核对。",
+                               details={"method": method, "route": path, "failure_stage": "response",
+                                        "network_error": type(exc).__name__,
+                                        "network_message": redact(str(exc), self.request_secrets),
+                                        "timeout_seconds": self._request_timeout(method, path, data),
+                                        "elapsed_seconds": round(time.monotonic() - started, 3)}) from None
             try:
                 value = json.loads(body or b"null")
             except (ValueError, UnicodeError):
-                raise PanError("接口返回了非 JSON 内容；核对接口方法、路径和服务状态。") from None
-            if isinstance(value, dict) and (int(value.get("status") or 0) >= 400 or str(value.get("code")) == "4010000"):
+                raise PanError("接口返回了非 JSON 内容；核对接口方法、路径和服务状态。",
+                               details={"method": method, "route": path, "failure_stage": "decode",
+                                        "response_content_type": response.headers.get("Content-Type"),
+                                        "response_excerpt": redact(body[:1024].decode("utf-8", "replace"), self.request_secrets)}) from None
+            status, business_status = 0, 0
+            if isinstance(value, dict):
                 try:
-                    self._api_error(int(value.get("status") or 401), body)
+                    status = int(value.get("status") or 0)
+                except (TypeError, ValueError):
+                    pass
+                code = str(value.get("code") or "")
+                if code.isdecimal() and 4000000 <= int(code) < 6000000:
+                    business_status = int(code) // 10000
+            if status >= 400 or business_status:
+                try:
+                    self._api_error(status if status >= 400 else business_status, body)
                 except AuthRequired:
                     if attempt or self.refresh is None:
                         raise
@@ -490,8 +534,11 @@ class Pan:
         return {"output": str(destination), "bytes": received, "md5": digest.hexdigest()}
 
     def _verify_upload(self, committed, path, size, md5):
-        if not isinstance(committed, dict):
-            raise PanError("服务器没有返回已提交文件的元数据；先核对目标文件。",
+        if (not isinstance(committed, dict) or not committed.get("id")
+            or not isinstance(committed.get("size"), dict)
+            or not isinstance(committed["size"].get("bytes"), int)
+            or not isinstance(committed.get("md5"), str) or not committed["md5"]):
+            raise PanError("服务器没有返回可核验的文件 ID、大小和 MD5；先核对目标文件。",
                            details={"phase": "committed", "path": path, "result_uncertain": True})
         if committed.get("md5") and committed["md5"].lower() != md5:
             raise PanError("提交已返回，但文件 MD5 与本地内容不一致；检查已提交文件，勿自动覆盖重传。",
@@ -510,7 +557,8 @@ class Pan:
         actual_md5 = current.get("md5") if isinstance(current, dict) else None
         if (isinstance(actual_size, dict) and actual_size.get("bytes") == size
             and isinstance(actual_md5, str) and actual_md5.lower() == md5
-            and (previous is None or current.get("version") != previous.get("version"))):
+            and (previous is None or (current.get("version") is not None and previous.get("version") is not None
+                                      and current["version"] != previous["version"]))):
             return {**current, "upload_reconciled": True}
         return None
 
@@ -538,14 +586,77 @@ class Pan:
                            details={"phase": "multipart", "path": path, "result_uncertain": True})
         return self._verify_upload(committed, path, before.st_size, body.digest.hexdigest())
 
+    def _upload_chunk(self, upload_id, offset, block, retries):
+        """A known session writes at an absolute offset; replay only this exact byte range."""
+        stats = {"requests": 0, "retries": 0, "subdivisions": 0, "confirmed_offset": offset}
+
+        def send(start, payload, retry_limit):
+            for attempt in range(retry_limit + 1):
+                if stats["requests"] >= CHUNK_ADAPTIVE_REQUESTS:
+                    raise PanError("本块的恢复请求次数达到上限；已停止，保留最后确认的偏移。",
+                                   details={"failure_stage": "adaptive_limit", "chunk_offset": start,
+                                            "chunk_bytes": len(payload)})
+                stats["requests"] += 1
+                try:
+                    state = self.api("POST", "/chunked_upload", {
+                        "upload_id": upload_id, "offset": start,
+                    }, payload)
+                except PanError as exc:
+                    details = exc.details or {}
+                    transient = exc.status in {500, 502, 503, 504} or (
+                        exc.status is None and details.get("failure_stage") in {"request", "response", "decode"})
+                    safe_retry = bool(upload_id) and transient
+                    exc.details = {**details, "chunk_offset": start, "chunk_bytes": len(payload),
+                                   "chunk_attempt": attempt + 1, "chunk_retry_limit": retry_limit,
+                                   "same_range_retry_safe": safe_retry,
+                                   "chunk_retry_exhausted": safe_retry and attempt == retry_limit}
+                    if safe_retry and attempt < retry_limit:
+                        stats["retries"] += 1
+                        time.sleep(min(2 ** attempt, 5))
+                        continue
+                    # Both the web uploader and raw HTTP reproducibly reject some binary ranges.
+                    # Only split a known session's identical bytes after a connection closure.
+                    closed = exc.status is None and details.get("network_error") in {
+                        "RemoteDisconnected", "ConnectionResetError", "BrokenPipeError", "SSLEOFError", "IncompleteRead",
+                    }
+                    if safe_retry and retries and closed and len(payload) > 1:
+                        stats["subdivisions"] += 1
+                        size = max(1, (len(payload) + 15) // 16)
+                        for position in range(0, len(payload), size):
+                            state = send(start + position, payload[position:position + size], 0)
+                        return state
+                    raise
+                if not isinstance(state, dict):
+                    raise PanError("服务器没有返回上传会话对象；已停止，未提交文件。")
+                next_id, next_offset = state.get("id"), state.get("offset")
+                if (not isinstance(next_id, str) or not next_id or (upload_id and upload_id != next_id)
+                    or not isinstance(next_offset, int) or isinstance(next_offset, bool)
+                    or next_offset != start + len(payload)):
+                    raise PanError("服务器上传会话/offset 与已发送数据不一致；已停止，未跳过或提交数据。")
+                stats["confirmed_offset"] = next_offset
+                return state
+
+        try:
+            state = send(offset, block, retries)
+        except PanError as exc:
+            exc.details = {**(exc.details or {}), "confirmed_offset": stats["confirmed_offset"],
+                           "failed_chunk_retries_used": stats["retries"],
+                           "chunk_adaptive_requests": stats["requests"],
+                           "chunk_adaptive_request_limit": CHUNK_ADAPTIVE_REQUESTS,
+                           "chunk_subdivisions": stats["subdivisions"]}
+            raise
+        return {**state, "_chunk_subdivisions": stats["subdivisions"]}, stats["retries"]
+
     def upload(self, local, path, *, overwrite=False, parents=False, chunk_size=CHUNK_SIZE,
-               upload_id=None, offset=0, mode="auto"):
+               upload_id=None, offset=0, mode="auto", chunk_retries=CHUNK_RETRIES):
         source, path = Path(local).expanduser().absolute(), remote_path(path, allow_root=False)
         if not source.is_file():
             raise PanError("上传源必须是一个本地普通文件。")
         before = source.stat()
         if not isinstance(chunk_size, int) or chunk_size < 1 or offset < 0 or offset > before.st_size or (offset and not upload_id):
             raise PanError("块大小/续传偏移非法；非零 offset 必须同时给出已确认的 upload_id。")
+        if not isinstance(chunk_retries, int) or not 0 <= chunk_retries <= 10:
+            raise PanError("分块重试次数必须是 0 到 10 的整数。")
         if mode not in {"auto", "multipart", "chunked"} or (mode == "multipart" and (upload_id or offset)):
             raise PanError("上传模式非法；multipart 不能用于分块会话续传。")
         if not path.rsplit("/", 1)[1]:
@@ -568,6 +679,8 @@ class Pan:
         if mode == "multipart":
             return self._upload_multipart(source, path, before, previous, overwrite=overwrite, parents=parents)
         digest = hashlib.md5()
+        retries_used = 0
+        subdivisions_used = 0
         phase = "chunk"
         try:
             with source.open("rb") as stream:
@@ -584,15 +697,10 @@ class Pan:
                     block = stream.read(min(chunk_size, before.st_size - offset))
                     if not block and offset < before.st_size:
                         raise PanError("上传源文件在读取时发生变化；已停止。")
-                    state = self.api("POST", "/chunked_upload", {
-                        "upload_id": upload_id, "offset": offset,
-                    }, block)
-                    if not isinstance(state, dict):
-                        raise PanError("服务器没有返回上传会话对象；已停止，未提交文件。")
-                    next_id, next_offset = state.get("id"), state.get("offset")
-                    if not next_id or (upload_id and upload_id != next_id) or next_offset != offset + len(block):
-                        raise PanError("服务器上传会话/offset 与已发送数据不一致；不要重放未知状态的块。")
-                    upload_id, offset = next_id, next_offset
+                    state, retried = self._upload_chunk(upload_id, offset, block, chunk_retries)
+                    retries_used += retried
+                    subdivisions_used += state["_chunk_subdivisions"]
+                    upload_id, offset = state["id"], state["offset"]
                     digest.update(block)
             after = source.stat()
             if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
@@ -606,15 +714,23 @@ class Pan:
         except PanError as exc:
             exc.details = {
                 **(exc.details or {}),
-                "phase": phase, "upload_id": upload_id, "confirmed_offset": offset,
+                "phase": phase, "upload_id": upload_id,
+                "confirmed_offset": (exc.details or {}).get("confirmed_offset", offset),
                 "path": path, "source_bytes": before.st_size,
+                "chunk_retries_used": retries_used + (exc.details or {}).get("failed_chunk_retries_used", 0),
+                "chunk_subdivisions": subdivisions_used + (exc.details or {}).get("chunk_subdivisions", 0),
                 "result_uncertain": exc.status is None or exc.status >= 500,
             }
             committed = (self._reconcile_upload(path, before.st_size, digest.hexdigest(), previous)
                          if phase == "commit" and exc.details["result_uncertain"] else None)
             if committed is None:
                 raise
-        return self._verify_upload(committed, path, before.st_size, digest.hexdigest())
+        verified = self._verify_upload(committed, path, before.st_size, digest.hexdigest())
+        if retries_used:
+            verified = {**verified, "chunk_retries_used": retries_used}
+        if subdivisions_used:
+            verified = {**verified, "chunk_subdivisions": subdivisions_used}
+        return verified
 
     def mkdir(self, path):
         return self.api("POST", "/fileops/create_folder", {
@@ -1057,6 +1173,8 @@ def build_parser():
     upload.add_argument("--overwrite", action="store_true")
     upload.add_argument("--parents", action="store_true")
     upload.add_argument("--chunk-mib", type=float, default=10)
+    upload.add_argument("--chunk-retries", type=int, default=CHUNK_RETRIES,
+                        help="已知会话中的同块重试次数，默认 2；持续断连时细分失败范围，0 禁用自动恢复")
     upload.add_argument("--upload-mode", choices=["auto", "multipart", "chunked"], default="auto")
     upload.add_argument("--upload-id", help="仅续传已确认状态的上传会话")
     upload.add_argument("--offset", type=int, default=0, help="服务器已确认的总字节数")
@@ -1216,7 +1334,7 @@ def dispatch(args, client):
             raise PanError("分块大小必须是有限的正 MiB 数。")
         return client.upload(args.local, args.path, overwrite=args.overwrite, parents=args.parents,
                              chunk_size=int(args.chunk_mib * 1024 * 1024), upload_id=args.upload_id, offset=args.offset,
-                             mode=args.upload_mode)
+                             mode=args.upload_mode, chunk_retries=args.chunk_retries)
     if name == "mkdir":
         return client.mkdir(args.path)
     if name in {"mv", "cp"}:

@@ -61,7 +61,11 @@ python -B scripts/pan.py rollback '/资料/报告.pdf' --version VERSION_FROM_LI
 
 上传/下载默认保护同名目标，用户任务已包含覆盖时才传 `--overwrite`。上传覆盖会产生版本，`version` 是服务端编号，不能用列表序号或假设从 1 开始。
 
-上传错误保留 `phase/upload_id/confirmed_offset/timeout_seconds` 等诊断。只有服务器当前 offset 已确认，才用 `--upload-id ID --offset N` 续传。未知状态的块不重发；提交或 multipart 响应中断时，脚本只读取一次目标元数据，大小、MD5 及新版本能证明成功才返回 `upload_reconciled=true`，否则停止。协议细节见 [API 说明](references/api.md)。
+分块请求保留原始二进制 body，并对齐网页的 `application/x-www-form-urlencoded` 请求头。服务端已实测按绝对 offset 写入：**已拿到 upload ID 时，同一 ID、同一 offset、同一字节块可安全覆盖重传**，包括上一块部分写入或响应丢失。连接中断及 500/502/503/504 默认最多重试 2 次；若已知会话对相同二进制范围持续关闭连接，则只把失败范围逐级细分，极小范围可到单字节，每个原始块最多 512 次请求。每片确认 ID/offset 后才继续，最终必须核对大小和 MD5。`--chunk-retries 0` 禁用自动恢复；首块没有 ID、明确 400/403/404/413、会话/offset 异常均停止。
+
+不要在失败后直接跳过该块，也不要把大包改成整包 multipart；约 1.7 GiB 样本的后者已被 HTTP 413 拒绝。`/chunked_upload` 会将 multipart 边界也写入文件，不能用 multipart 包装分块。恢复仍生成原格式的完整文件，不生成 Base64 或需要拼接的远端分卷。
+
+上传错误保留 `phase/upload_id/confirmed_offset/chunk_attempt/timeout_seconds/network_error` 和脱敏响应摘要。分块阶段失败时，可用**同一未改变的源文件**、原 ID 和最后确认的 `--offset N` 重新发送失败范围；不能混用其他文件或上传会话。GET 上传状态实测 404，空 POST 会改变 offset，均不能用作状态查询。提交或 multipart 响应中断时，脚本只读取一次目标元数据，大小、MD5 及新版本能证明成功才返回 `upload_reconciled=true`，否则停止。协议细节见 [API 说明](references/api.md)。
 
 ## 群组文件与跨空间复制
 

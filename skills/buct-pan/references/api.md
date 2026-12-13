@@ -91,21 +91,31 @@ multipart body 以 1 MiB 流式读取，设置准确 Content-Length；认证拒�
 
 ### 分块与提交
 
-1. POST `/chunked_upload`，query `offset=0`，二进制 body 第一块。响应含 id/offset/size/created_at/expires_at。
+1. POST `/chunked_upload`，query `offset=0`，二进制 body 第一块。请求头对齐网页的 `Content-Type: application/x-www-form-urlencoded`，**不做表单编码**。响应含 id/offset/size/created_at/expires_at。
 2. 后续 POST 同端点，增加 `upload_id`，offset 是已确认的总字节数。核对 ID 不变且 `next_offset == prior_offset + block_length`。
 3. POST `/fileops/commit_chunked_upload`，query `root_id,path,upload_id,modified_at_millis`；parents/overwrite 可选。响应为文件 meta。
 
-SDK 中 `chunked_upload.get` 是 URL 构造器名，真实 HTTP 方法是 **POST**。官方网页用切块序号计算 offset，并对块失败继续标记任务；客户端会在未知状态处停止，不照搬这种失败处理。
+SDK 中 `chunked_upload.get` 是 URL 构造器名，真实 HTTP 方法是 **POST**。官方网页用切块序号计算 offset，块失败后仍继续下一块并提交。本次 256 MiB ZIP 对照中出现 `ERR_EMPTY_RESPONSE`，网页最终报失败，目标大小一致但 MD5 错误；不能把“大小正确”或“进度到 100%”当作完整上传。
+
+真实服务端按绝对 offset 写入，同一上传 ID 的同一范围可由相同字节覆盖。已验证完整块重复发送、部分块后重发完整块、4 MiB 随机内容的重复范围写入，最终大小和 MD5 全部一致。因此客户端在**已拿到 ID**、字节块保持不变时，对连接/响应中断和 500/502/503/504 最多原位重试 2 次；`--chunk-retries 0` 禁用，允许 0–10 次。确认正确 ID/offset 后才累积 MD5、推进后续块。没有 ID 的首块失败、400/403/404/413 或会话/offset 异常不自动重试，也不跳过失败块。
+
+实际项目归档的一段二进制内容，在新会话、不同请求头及真实浏览器中都复现连接关闭；新的 1 MiB 随机对照正常。失败范围从 10 MiB 缩到 1 MiB、64 KiB、4 KiB 后仍有固定片段失败，16 字节片段也会断开，拆为相同原始字节的单字节请求后接受。客户端对这种持续关闭连接的失败块，按最多 16 片逐级细分，片内仍有断连时继续细分，保持原 ID 和绝对偏移；每个原始块至多 512 次 API 调用，预算或单字节仍失败时停止并返回片内最后确认位置。只有这类连接关闭才细分，不将权限/身份/路径错误当作可恢复数据。
+
+`/chunked_upload` 接收的是整个 HTTP body：实测 multipart file 有 22 字节、包装后的 body 有 223 字节，offset 增加的是 223，提交 MD5 也不等于文件字段。不能将分块改成 multipart，否则边界和 MIME 头会污染文件。逐级细分发送的仍是原始字节，最终保持一个完整的原格式文件，不需要远端 Base64 或二进制分卷。
 
 官方网页 Axios 没有显式超时，默认 timeout=0；脚本 `--timeout` 默认 60 秒，`--transfer-timeout` 默认 300 秒，用于每块、提交、multipart 及下载的 socket 等待。**不是整个文件的总时长上限**。可调整传输等待，并用较小块适配慢网络。
 
-网页使用上传时刻作为 modified_at；脚本保留本地文件 mtime。脚本始终保护同名目标，只有明确 `--overwrite` 时覆盖；覆盖会新增历史版本。不要改用已失败的直接 PUT，也不使用返回 500 的按 ID 上传或 thunder_upload 作为自动后备。
+网页使用上传时刻作为 modified_at；脚本保留本地文件 mtime。脚本始终保护同名目标，只有明确 `--overwrite` 时覆盖；覆盖会新增历史版本。约 1.7 GiB 的项目归档在配置 600 秒传输等待后，仍于约 7 秒出现连接重置；增大超时不能解决这类断连。强制整包 multipart 已返回 HTTP 413，不能作为分块失败的自动后备。不要改用已失败的直接 PUT，也不使用返回 500 的按 ID 上传或 thunder_upload。
 
 ### 不确定结果
 
-错误 details 保留 phase、source_bytes、upload_id、最后 confirmed_offset、timeout_seconds/elapsed_seconds。未收到确认的块不能据最后 offset 自动重发，当前版本没有已验证的上传会话状态 GET。
+错误 details 保留 phase、source_bytes、upload_id、最后 confirmed_offset、chunk_offset/chunk_attempt/chunk_retry_limit、chunk_adaptive_requests/request_limit、timeout_seconds/elapsed_seconds、network_error/network_message 和非 JSON 响应的脱敏摘要。成功发生重传/细分时返回 `chunk_retries_used` / `chunk_subdivisions`。HTTP 413 是请求体被拒绝，403 是权限/访问拒绝，不能作为认证过期处理。
+
+只有分块阶段、同一 ID 和未改变的原文件，才能用最后确认的 offset 恢复失败范围；这是原位覆盖相同字节，不是相信服务器仍停留在旧 offset。GET `/chunked_upload?upload_id=…` 实测 404；省略 offset 的空 POST 返回 offset=0，会改变上传状态，不能作为查询。首块 ID 丢失时停止，不猜 ID。
 
 multipart 或 commit 的响应中断后，脚本只读取一次目标 meta：大小/MD5 匹配，且覆盖时 version 比上传前变化，才认定成功并标 `upload_reconciled=true`。同内容的旧版本不构成新提交的证据。未确认则报告不确定结果，不再次提交/覆盖。
+
+提交响应必须含文件 ID、大小和 MD5；缺失时不能返回成功。HTTP 200 中的七位数字业务错误码也会按其 HTTP 前缀识别为错误，避免把 `code=5000000` 当作文件对象；`video_meta` 的 `code=h264` 仍是正常编码信息。
 
 ## 移动、跨空间复制、版本和标签
 

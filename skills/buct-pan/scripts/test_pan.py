@@ -455,6 +455,231 @@ class AuthTests(unittest.TestCase):
             pan.build_parser().parse_args(["purge", "fixture-trash"])
 
 
+class RangeUploadServer(pan.Pan):
+    """Model the live server's absolute writes, including a lost response after a partial write."""
+
+    def __init__(self, failures=(), *, fail_offset=2, refusal=None, incomplete_meta=False,
+                 network_error="ConnectionResetError", reject_sequence=None):
+        super().__init__(SESSION)
+        self.failures = list(failures)
+        self.fail_offset, self.refusal, self.incomplete_meta = fail_offset, refusal, incomplete_meta
+        self.network_error, self.reject_sequence = network_error, reject_sequence
+        self.calls, self.received = [], bytearray()
+
+    def meta(self, path):
+        raise pan.PanError("fixture missing", status=404)
+
+    def api(self, method, route, params=(), data=None):
+        params = dict(params)
+        self.calls.append((route, params, data))
+        if route == "/chunked_upload":
+            offset = params["offset"]
+            if self.reject_sequence and self.reject_sequence in data:
+                end = offset + len(data) // 2
+                if len(self.received) < end:
+                    self.received.extend(b"\0" * (end - len(self.received)))
+                self.received[offset:end] = data[:len(data) // 2]
+                raise pan.PanError("fixture binary range closure", details={"failure_stage": "request",
+                                                                           "network_error": "RemoteDisconnected"})
+            if offset == self.fail_offset and self.refusal:
+                raise pan.PanError("fixture refused", status=self.refusal)
+            failure = self.failures.pop(0) if offset == self.fail_offset and self.failures else None
+            payload = data[:1] if failure == "partial" else data
+            end = offset + len(payload)
+            if len(self.received) < end:
+                self.received.extend(b"\0" * (end - len(self.received)))
+            self.received[offset:end] = payload
+            if failure:
+                raise pan.PanError("fixture response lost", details={"failure_stage": "response",
+                                                                    "network_error": self.network_error})
+            return {"id": "fixture-upload", "offset": offset + len(data)}
+        if route == "/fileops/commit_chunked_upload":
+            if self.incomplete_meta:
+                return {"id": "unverified"}
+            return {"id": "fixture-meta", "size": {"bytes": len(self.received)},
+                    "md5": pan.hashlib.md5(self.received).hexdigest()}
+        raise AssertionError("Unexpected endpoint")
+
+
+class UploadRecoveryTests(unittest.TestCase):
+    def test_partial_or_complete_lost_chunk_is_rewritten_at_the_same_offset(self):
+        for failure in ("partial", "accepted"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as folder:
+                source = Path(folder) / "input.bin"
+                source.write_bytes(b"abcdef")
+                server = RangeUploadServer([failure])
+                with patch("pan.time.sleep"):
+                    result = server.upload(source, "/result.bin", mode="chunked", chunk_size=2)
+                chunks = [call for call in server.calls if call[0] == "/chunked_upload"]
+                self.assertEqual([call[1]["offset"] for call in chunks], [0, 2, 2, 4])
+                self.assertEqual(chunks[1][1], chunks[2][1])
+                self.assertEqual(chunks[1][2], chunks[2][2])
+                self.assertEqual(server.received, b"abcdef")
+                self.assertEqual(result["md5"], pan.hashlib.md5(b"abcdef").hexdigest())
+                self.assertEqual(result["chunk_retries_used"], 1)
+                self.assertEqual(sum(c[0] == "/fileops/commit_chunked_upload" for c in server.calls), 1)
+
+    def test_exhausted_chunk_retries_stop_without_advancing_or_committing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "input.bin"
+            source.write_bytes(b"abcdef")
+            server = RangeUploadServer(["partial", "accepted", "accepted"], network_error="TimeoutError")
+            with patch("pan.time.sleep"), self.assertRaises(pan.PanError) as caught:
+                server.upload(source, "/result.bin", mode="chunked", chunk_size=2, chunk_retries=2)
+        self.assertEqual([c[1]["offset"] for c in server.calls], [0, 2, 2, 2])
+        self.assertEqual(caught.exception.details["confirmed_offset"], 2)
+        self.assertEqual(caught.exception.details["chunk_attempt"], 3)
+        self.assertTrue(caught.exception.details["chunk_retry_exhausted"])
+
+    def test_first_chunk_with_no_returned_id_is_not_retried(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "input.bin"
+            source.write_bytes(b"abcdef")
+            server = RangeUploadServer(["accepted"], fail_offset=0)
+            with patch("pan.time.sleep"), self.assertRaises(pan.PanError) as caught:
+                server.upload(source, "/result.bin", mode="chunked", chunk_size=2)
+        self.assertEqual(len(server.calls), 1)
+        self.assertIsNone(caught.exception.details["upload_id"])
+        self.assertFalse(caught.exception.details["same_range_retry_safe"])
+
+    def test_explicit_permission_size_or_resource_refusal_is_not_retried(self):
+        for status in (400, 403, 404, 413):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as folder:
+                source = Path(folder) / "input.bin"
+                source.write_bytes(b"abcdef")
+                server = RangeUploadServer(refusal=status)
+                with patch("pan.time.sleep"), self.assertRaises(pan.PanError) as caught:
+                    server.upload(source, "/result.bin", mode="chunked", chunk_size=2)
+                self.assertEqual(caught.exception.status, status)
+                self.assertEqual([c[1]["offset"] for c in server.calls], [0, 2])
+
+    def test_retry_limit_zero_keeps_the_stop_on_first_failure_behavior(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "input.bin"
+            source.write_bytes(b"abcdef")
+            server = RangeUploadServer(["accepted"])
+            with self.assertRaises(pan.PanError):
+                server.upload(source, "/result.bin", mode="chunked", chunk_size=2, chunk_retries=0)
+        self.assertEqual([c[1]["offset"] for c in server.calls], [0, 2])
+
+    def test_chunk_body_stays_binary_with_the_official_media_type(self):
+        payload = b"a+b%25&=\0\xff"
+        metadata = {"id": "file", "size": {"bytes": len(payload)}, "md5": pan.hashlib.md5(payload).hexdigest()}
+        opener = Opener(http_error(404, {}), {"id": "upload", "offset": len(payload)}, metadata)
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "input.bin"
+            source.write_bytes(payload)
+            pan.Pan(SESSION, opener=opener).upload(source, "/result.bin", mode="chunked")
+        self.assertEqual(opener.requests[1].get_header("Content-type"), "application/x-www-form-urlencoded")
+        self.assertEqual(opener.requests[1].data, payload)
+
+    def test_transient_http_refusal_retries_only_the_known_chunk(self):
+        payload = b"abcdef"
+        metadata = {"id": "file", "size": {"bytes": 6}, "md5": pan.hashlib.md5(payload).hexdigest()}
+        opener = Opener(http_error(404, {}), {"id": "upload", "offset": 2}, http_error(503, {}),
+                        {"id": "upload", "offset": 4}, {"id": "upload", "offset": 6}, metadata)
+        with tempfile.TemporaryDirectory() as folder, patch("pan.time.sleep"):
+            source = Path(folder) / "input.bin"
+            source.write_bytes(payload)
+            result = pan.Pan(SESSION, opener=opener).upload(source, "/result.bin", mode="chunked", chunk_size=2)
+        self.assertEqual(opener.requests[2].full_url, opener.requests[3].full_url)
+        self.assertEqual(opener.requests[2].data, opener.requests[3].data)
+        self.assertEqual(result["chunk_retries_used"], 1)
+
+    def test_business_error_code_without_status_is_not_a_success_payload(self):
+        opener = Opener({"code": 5000000, "message": "fixture server failure"})
+        with self.assertRaises(pan.PanError) as caught:
+            pan.Pan(SESSION, opener=opener).api("POST", "/fixture")
+        self.assertEqual(caught.exception.status, 500)
+        self.assertEqual(caught.exception.code, 5000000)
+        self.assertEqual(len(opener.requests), 1)
+
+    def test_video_codec_code_remains_a_success_payload(self):
+        client = pan.Pan(SESSION, opener=Opener({"code": "h264"}))
+        self.assertEqual(client.api("GET", "/fixture"), {"code": "h264"})
+
+    def test_commit_refusal_without_status_is_not_confirmed_or_replayed(self):
+        opener = Opener(http_error(404, {}), {"id": "upload", "offset": 3},
+                        {"code": 4030501, "message": "fixture insert denied"})
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "input.bin"
+            source.write_bytes(b"abc")
+            with self.assertRaises(pan.PanError) as caught:
+                pan.Pan(SESSION, opener=opener).upload(source, "/result.bin", mode="chunked")
+        self.assertEqual(caught.exception.status, 403)
+        self.assertEqual(caught.exception.details["phase"], "commit")
+        self.assertEqual(sum("commit_chunked_upload" in r.full_url for r in opener.requests), 1)
+
+    def test_incomplete_commit_metadata_does_not_confirm_upload(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "input.bin"
+            source.write_bytes(b"abcdef")
+            server = RangeUploadServer(incomplete_meta=True)
+            with self.assertRaises(pan.PanError) as caught:
+                server.upload(source, "/result.bin", mode="chunked")
+        self.assertEqual(caught.exception.details["phase"], "committed")
+        self.assertTrue(caught.exception.details["result_uncertain"])
+
+    def test_response_reset_reports_the_reason_without_credentials(self):
+        class Interrupted(Response):
+            def read(self, size=-1):
+                raise ConnectionResetError("fixture " + TOKEN)
+        opener = Opener(Interrupted())
+        with self.assertRaises(pan.PanError) as caught:
+            pan.Pan(SESSION, opener=opener).api("POST", "/fixture")
+        self.assertEqual(caught.exception.details["network_error"], "ConnectionResetError")
+        self.assertNotIn(TOKEN, json.dumps(caught.exception.details))
+        self.assertEqual(len(opener.requests), 1)
+
+    def test_gateway_413_preserves_redacted_response_excerpt(self):
+        opener = Opener(http_error(413, b"<html>Request Entity Too Large token=" + TOKEN.encode() + b"</html>"))
+        refresh = MagicMock()
+        with self.assertRaises(pan.PanError) as caught:
+            pan.Pan(SESSION, opener=opener, refresh=refresh).api("POST", "/fixture", data=b"a")
+        self.assertEqual(caught.exception.status, 413)
+        self.assertIn("Request Entity Too Large", caught.exception.details["response_excerpt"])
+        self.assertNotIn(TOKEN, json.dumps(caught.exception.details))
+        refresh.assert_not_called()
+
+    def test_rejected_binary_range_is_subdivided_without_losing_or_encoding_bytes(self):
+        payload = b"abcdeXYfghij"
+        with tempfile.TemporaryDirectory() as folder, patch("pan.time.sleep"):
+            source = Path(folder) / "input.bin"
+            source.write_bytes(payload)
+            server = RangeUploadServer(reject_sequence=b"XY")
+            result = server.upload(source, "/result.bin", mode="chunked", chunk_size=4)
+        self.assertEqual(server.received, payload)
+        self.assertEqual(result["md5"], pan.hashlib.md5(payload).hexdigest())
+        self.assertEqual(result["chunk_retries_used"], 2)
+        self.assertGreater(result["chunk_subdivisions"], 0)
+        self.assertTrue(all(c[1]["upload_id"] == "fixture-upload" for c in server.calls[1:] if c[0] == "/chunked_upload"))
+        self.assertEqual(sum(c[0] == "/fileops/commit_chunked_upload" for c in server.calls), 1)
+
+    def test_unrecoverable_byte_stops_with_the_subrange_confirmation_offset(self):
+        with tempfile.TemporaryDirectory() as folder, patch("pan.time.sleep"):
+            source = Path(folder) / "input.bin"
+            source.write_bytes(b"abcdeXfg")
+            server = RangeUploadServer(reject_sequence=b"X")
+            with self.assertRaises(pan.PanError) as caught:
+                server.upload(source, "/result.bin", mode="chunked", chunk_size=4)
+        self.assertEqual(caught.exception.details["confirmed_offset"], 5)
+        self.assertEqual(caught.exception.details["chunk_offset"], 5)
+        self.assertEqual(caught.exception.details["chunk_bytes"], 1)
+        self.assertFalse(any(c[0] == "/fileops/commit_chunked_upload" for c in server.calls))
+
+    def test_adaptive_request_budget_stops_before_another_write(self):
+        with tempfile.TemporaryDirectory() as folder, patch("pan.time.sleep"), patch("pan.CHUNK_ADAPTIVE_REQUESTS", 5):
+            source = Path(folder) / "input.bin"
+            source.write_bytes(b"abcdeXYf")
+            server = RangeUploadServer(reject_sequence=b"XY")
+            with self.assertRaises(pan.PanError) as caught:
+                server.upload(source, "/result.bin", mode="chunked", chunk_size=4)
+        self.assertEqual(caught.exception.details["failure_stage"], "adaptive_limit")
+        self.assertEqual(caught.exception.details["chunk_adaptive_requests"], 5)
+        self.assertEqual(caught.exception.details["confirmed_offset"], 6)
+        self.assertFalse(any(c[0] == "/fileops/commit_chunked_upload" for c in server.calls))
+
+
 class MultipartOpener(Opener):
     def __init__(self, *replies):
         super().__init__(*replies)

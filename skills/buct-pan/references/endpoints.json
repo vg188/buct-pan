@@ -1618,7 +1618,7 @@
           "http_status": 200
         }
       ],
-      "note": "POST root_id/path/upload_id/modified_at_millis；每块确认 offset 后才提交，大小/MD5 均核对。",
+      "note": "POST root_id/path/upload_id/modified_at_millis；每块确认 offset 后才提交，必须核对 ID/大小/MD5。分块失败不能跳过；提交响应中断只读取目标证明，不自动重发 commit。",
       "authentication": "account-query-token"
     },
     {
@@ -2003,11 +2003,12 @@
           "http_status": 200
         }
       ],
-      "note": "实际 POST 二进制块；默认 10 MiB；零字节建会话也通过。SDK 名称 get 不代表 GET 方法。",
+      "note": "实际 POST 原始二进制块，网页请求头为 application/x-www-form-urlencoded；默认 10 MiB，零字节建会话通过。同一 ID/offset 相同字节可覆盖重传；持续断连的失败范围可逐级细分。端点消费完整 body，不能包装 multipart。GET 状态 404，空 POST 不能查询；SDK 名称 get 不代表 GET 方法。",
       "authentication": "account-query-token",
       "body": {
         "type": "binary",
-        "default_chunk_bytes": 10485760
+        "default_chunk_bytes": 10485760,
+        "content_type": "application/x-www-form-urlencoded"
       }
     },
     {
