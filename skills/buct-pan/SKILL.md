@@ -64,7 +64,7 @@ python -B scripts/pan.py rollback '/资料/报告.pdf' --version VERSION_FROM_LI
 
 正常任务直接使用 `upload/download`，由 [scripts/transfers.py](scripts/transfers.py) 统一处理策略、队列、确认进度、恢复与校验；不需要让使用者提供 upload ID、offset 或编写恢复脚本。上传默认创建父目录；文件或目录目标以 `/` 结尾时，将本地源名称追加到该父目录。目录保留相对路径、空目录和零字节文件，先检查同名冲突。`download-id` 也使用相同的传输管理。
 
-沿用官方协议：**50 MiB 及以下流式 multipart，更大文件 10 MiB 分块后提交**。128 MiB 及以上文件自动使用 4 路上传、下载和完整校验，并复用完整消费的连接；无需让使用者选择策略。`upload/download/download-id/verify/resume --workers 1–8` 可调整，网络不稳定时用 `resume TASK_ID --workers 1`。并发不会绕过校园网/VPN或突破服务端总带宽。
+沿用官方的 **50 MiB multipart 分界及原始字节分块后提交**。普通分块默认 10 MiB，16 路及以上自动使用 2 MiB，显式 `--chunk-mib` 和原任务的块大小保持有效。上传从 128 MiB 起使用 4 路，512 MiB 起 16 路，1 GiB 起 64 路，2 GiB 起 128 路；下载和完整读取核验从 128 MiB 起使用 4 路、256 MiB 起 8 路，上传后的读取不超过 8 路。连接只在完整消费后复用。无需让使用者选择策略；`upload/download/download-id/verify/resume --workers 1–128` 可调整，网络不稳定时用 `resume TASK_ID --workers 1`。并发不会绕过校园网/VPN或突破服务端总带宽。
 
 分块先建立空的新会话，再发送文件内容，首个数据块也可恢复；已知会话原位重传相同字节，持续断连或 HTTP 413 时细分失败范围，每原始块最多 512 次请求。上传逐个保存已确认范围，全部完成后确认末尾再提交；同一 ID 的并发 offset 契约不一致时结束全部工作线程并切回顺序上传，ID 异常仍停止。multipart 仅在明确 413 且目标未变化时自动切换分块。权限拒绝、内容不一致或无法证明的提交结果会停止并报告，不能跳过失败块或盲目重发提交。
 

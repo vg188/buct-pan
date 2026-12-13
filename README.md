@@ -47,7 +47,7 @@ python -B skills/buct-pan/scripts/pan.py --help
 
 token 不通过命令参数传入，不打包到发布文件。Windows 缓存位于 `%LOCALAPPDATA%\Codex\buct-pan`，由当前用户的 DPAPI 加密；专用浏览器使用同目录下的独立 profile。认证缺失或过期会打开浏览器等待用户完成学校认证。详情见 [认证说明](skills/buct-pan/references/auth.md)。
 
-上传和下载支持文件及整个目录，保留相对路径、空目录和零字节文件。**128 MiB 及以上文件自动使用 4 路传输**，上传后的完整校验也并行读取，并复用已完整消费的网络连接。上传默认创建父目录，自动选择 multipart 或分块、处理有限重试与范围细分、核验完整性；下载固定文件 ID 和版本、保存确认进度并原子发布。两者默认保护同名目标，明确要覆盖时使用 `--overwrite`。
+上传和下载支持文件及整个目录，保留相对路径、空目录和零字节文件。**大包按文件大小分别选择上传和读取并发**：上传 1 GiB 起使用 64 路、2 GiB 起 128 路，高并发自动使用 2 MiB 分块；下载和上传后的完整读取核验自动使用最多 8 路。已完整消费的网络连接和严格验证的 TLS context 会复用。上传默认创建父目录，自动选择 multipart 或分块、处理有限重试与范围细分、核验完整性；下载固定文件 ID 和版本、保存确认进度并原子发布。两者默认保护同名目标，明确要覆盖时使用 `--overwrite`。
 
 中断后重跑原命令即可继续，无需提供 upload ID 或 offset。任务按账号隔离并保存在本机；`transfers/transfer/resume/cancel` 用于查看、恢复和取消，已完成的文件与已确认的上传范围会复用。提交响应丢失时只读验证，不盲目重发。进度包含速度和预计剩余时间，写到 stderr，stdout 保持最终 JSON。
 
@@ -61,7 +61,7 @@ python -B skills/buct-pan/scripts/pan.py verify '/资料/数据.zip' --source 'E
 python -B skills/buct-pan/scripts/pan.py doctor --online
 ```
 
-`upload/download/download-id/verify` 和 `resume` 可用 `--workers 1–8` 调整并发；`1` 为顺序传输。默认设置即可用于 1–2 GiB 及更大文件，实际提速受校园网/VPN与服务端带宽限制。普通请求等待默认 60 秒，传输等待默认 300 秒，可用全局 `--timeout/--transfer-timeout` 调整。服务器只返回存储定位符时，上传完整读取已提交版本核验 MD5/SHA-256；未知原始摘要的下载如实报告大小、版本和实际摘要。策略与恢复边界见 [传输说明](skills/buct-pan/references/transfers.md)，端点与实测记录见 [API 说明](skills/buct-pan/references/api.md) 和 [验证记录](skills/buct-pan/references/live-check.md)。
+`upload/download/download-id/verify` 和 `resume` 可用 `--workers 1–128` 调整并发；`1` 为顺序传输。默认设置即可用于 1–2 GiB 及更大文件，实际提速受校园网/VPN与服务端带宽限制。普通请求等待默认 60 秒，传输等待默认 300 秒，可用全局 `--timeout/--transfer-timeout` 调整。服务器只返回存储定位符时，上传完整读取已提交版本核验 MD5/SHA-256；未知原始摘要的下载如实报告大小、版本和实际摘要。策略与恢复边界见 [传输说明](skills/buct-pan/references/transfers.md)，端点与实测记录见 [API 说明](skills/buct-pan/references/api.md) 和 [验证记录](skills/buct-pan/references/live-check.md)。
 
 ## 群组文件与约 2T 空间
 
@@ -112,18 +112,18 @@ python -B scripts/build_release.py
 
 1. 修改源码，更新 `VERSION` 和 `CHANGELOG.md`。
 2. 运行上述本地检查，提交到 `main`。
-3. 创建与 `VERSION` 相同的标签，如下一版 `v0.4.1`，推送标签。GitHub Actions 在 Windows / Linux 上检查后，自动建立 GitHub Release 并上传 ZIP、校验文件和版本元数据。
+3. 创建与 `VERSION` 相同的标签，如下一版 `v0.5.1`，推送标签。GitHub Actions 在 Windows / Linux 上检查后，自动建立 GitHub Release 并上传 ZIP、校验文件和版本元数据。
 
 ```powershell
 git push origin main
-git tag -a v0.4.1 -m 'Release v0.4.1'
-git push origin v0.4.1
+git tag -a v0.5.1 -m 'Release v0.5.1'
+git push origin v0.5.1
 ```
 
 产品页的主下载入口始终指向 GitHub 最新发布。更新 H5 镜像时，在 Actions 发布成功后下载该版本的实际资产，再同步并提交 `vg188/h5-release`：
 
 ```powershell
-gh release download v0.4.1 --repo vg188/buct-pan --dir dist --clobber --pattern buct-pan.zip --pattern release.json --pattern SHA256SUMS.txt
+gh release download v0.5.1 --repo vg188/buct-pan --dir dist --clobber --pattern buct-pan.zip --pattern release.json --pattern SHA256SUMS.txt
 python -B scripts/sync_h5.py --h5-root E:\codex\h5-release
 ```
 

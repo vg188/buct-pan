@@ -1391,7 +1391,7 @@ def build_parser():
             item.add_argument("--offset", type=int)
             item.add_argument("--bytes", type=int, dest="nbytes")
             item.add_argument("--version", type=int)
-            item.add_argument("--workers", type=int, help="并发范围数 1–8；默认大文件 4 路，小文件 1 路")
+            item.add_argument("--workers", type=int, help="并发范围数 1–128；默认按大小选择 1、4 或 8 路")
         else:
             item.add_argument("--kind", choices=["preview", "thumbnail", "pdf_preview", "previews"], default="preview")
     video_meta = command("video-meta", "读取视频编码信息，需传入视频文件")
@@ -1407,11 +1407,11 @@ def build_parser():
     upload.add_argument("--overwrite", action="store_true")
     upload.add_argument("--parents", action=argparse.BooleanOptionalAction, default=True,
                         help="自动创建需要的父目录（默认开启）；--no-parents 要求父目录已存在")
-    upload.add_argument("--chunk-mib", type=float, default=10)
+    upload.add_argument("--chunk-mib", type=float, help="分块大小；默认 10 MiB，高并发时自动选择 2 MiB")
     upload.add_argument("--chunk-retries", type=int, default=CHUNK_RETRIES,
                         help="已知会话中的同块重试次数，默认 2；持续断连时细分失败范围，0 禁用自动恢复")
     upload.add_argument("--upload-mode", choices=["auto", "multipart", "chunked"], default="auto")
-    upload.add_argument("--workers", type=int, help="并发分块数 1–8；默认大文件 4 路，1 为顺序传输")
+    upload.add_argument("--workers", type=int, help="并发分块数 1–128；默认按大小选择 1、4、16、64 或 128 路，1 为顺序传输")
     upload.add_argument("--upload-id", help="仅续传已确认状态的上传会话")
     upload.add_argument("--offset", type=int, default=0, help="服务器已确认的总字节数")
     transfers = command("transfers", "查看当前账号的传输任务")
@@ -1421,11 +1421,11 @@ def build_parser():
         item = command(name, label)
         item.add_argument("task_id")
         if name == "resume":
-            item.add_argument("--workers", type=int, help="恢复时调整并发数 1–8；默认使用原任务设置")
+            item.add_argument("--workers", type=int, help="恢复时调整并发数 1–128；默认使用原任务设置")
     verify = command("verify", "完整下载核验远端文件，可与本地源文件对照")
     verify.add_argument("path")
     verify.add_argument("--source", help="可选：与本地源文件的大小、MD5 和 SHA-256 对照")
-    verify.add_argument("--workers", type=int, help="并发校验范围数 1–8；默认大文件 4 路")
+    verify.add_argument("--workers", type=int, help="并发校验范围数 1–128；默认按大小选择 1、4 或 8 路")
     for name, label in [("mkdir", "新建目录"), ("rm", "删除到回收站"),
                         ("publish", "设置文件为已发布"), ("unpublish", "设置文件为未发布")]:
         item = command(name, label)
@@ -1622,17 +1622,18 @@ def dispatch(args, client):
         return client.save_stream(client.root_url("/files/zip_download"), args.output,
                                   [("meta_id", x) for x in args.meta_id], overwrite=args.overwrite)
     if name == "upload":
-        if not math.isfinite(args.chunk_mib) or args.chunk_mib <= 0:
+        if args.chunk_mib is not None and (not math.isfinite(args.chunk_mib) or args.chunk_mib <= 0):
             raise PanError("分块大小必须是有限的正 MiB 数。")
         if args.upload_id or args.offset:
             if args.workers is not None and args.workers != 1:
                 raise PanError("手动 upload-id/offset 只使用顺序传输；用普通 upload 自动保存和恢复并发进度。")
             client.verification_workers = args.workers
             return client.upload(args.local, args.path, overwrite=args.overwrite, parents=args.parents,
-                                 chunk_size=int(args.chunk_mib * 1024 * 1024), upload_id=args.upload_id, offset=args.offset,
+                                 chunk_size=CHUNK_SIZE if args.chunk_mib is None else int(args.chunk_mib * 1024 * 1024),
+                                 upload_id=args.upload_id, offset=args.offset,
                                  mode=args.upload_mode, chunk_retries=args.chunk_retries)
         return transfers().upload(args.local, args.path, overwrite=args.overwrite, parents=args.parents,
-                                  chunk_size=int(args.chunk_mib * 1024 * 1024), mode=args.upload_mode,
+                                  chunk_size=None if args.chunk_mib is None else int(args.chunk_mib * 1024 * 1024), mode=args.upload_mode,
                                   chunk_retries=args.chunk_retries, workers=args.workers)
     if name == "mkdir":
         return client.mkdir(args.path)

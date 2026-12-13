@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
+import ssl
 from pathlib import Path
 import tempfile
 import threading
@@ -73,6 +74,10 @@ class AccelerationTests(unittest.TestCase):
             return original(req, **kwargs)
         self.server.open = opened
         return original
+
+    def install_locator_commits(self):
+        put = self.server.put
+        self.server.put = lambda path, payload, **options: put(path, payload, locator=True)
 
     def test_out_of_order_uploads_save_ranges_without_marking_holes_complete(self):
         self.install_reordered_chunks()
@@ -411,7 +416,7 @@ class AccelerationTests(unittest.TestCase):
         for command in (["upload", str(self.source), "/bad.bin"], ["download", "/bad.bin", "--output", str(self.directory / "bad.bin")],
                         ["verify", "/bad.bin"], ["resume", "0" * 32]):
             with self.subTest(command=command), self.assertRaises(pan.PanError):
-                pan.dispatch(pan.build_parser().parse_args(command + ["--workers", "9"]), self.client)
+                pan.dispatch(pan.build_parser().parse_args(command + ["--workers", str(parallel_io.MAX_WORKERS + 1)]), self.client)
         self.assertFalse(self.server.requests)
 
     def test_cli_worker_options_are_used_for_upload_download_and_verification(self):
@@ -431,6 +436,58 @@ class AccelerationTests(unittest.TestCase):
             self.assertEqual(result["upload_workers"], 4)
             result = self.manager.download("/automatic.bin", self.directory / "automatic.bin")
             self.assertEqual(result["download_workers"], 4)
+
+    def test_automatic_upload_balances_smaller_blocks_and_caps_verification_separately(self):
+        self.install_locator_commits()
+        self.client.transfers = lambda **kwargs: self.manager
+        for workers, threshold, huge in ((16, 128, 256), (64, 64, 128), (128, 64, 64)):
+            with self.subTest(workers=workers), patch("parallel_io.PARALLEL_MIN_BYTES", 1), \
+                 patch("parallel_io.MEDIUM_UPLOAD_MIN_BYTES", 32), patch("parallel_io.LARGE_UPLOAD_MIN_BYTES", threshold), \
+                 patch("parallel_io.HUGE_UPLOAD_MIN_BYTES", huge), \
+                 patch("parallel_io.MANY_READ_MIN_BYTES", 32), patch("transfers.PARALLEL_UPLOAD_CHUNK_BYTES", 8), \
+                 patch("transfers.RANGE_BYTES", 8), patch("pan.VERIFY_RANGE_SIZE", 8):
+                path = "/automatic-" + str(workers) + ".bin"
+                result = pan.dispatch(pan.build_parser().parse_args(["upload", str(self.source), path, "--upload-mode", "chunked"]), self.client)
+                self.assertEqual(result["upload_workers"], workers)
+                self.assertEqual(result["verification_workers"], 8)
+                self.assertEqual(self.store.load(result["task_id"])["chunk_size"], 8)
+                self.assertEqual(self.server.content[path], self.payload)
+                target = self.directory / (str(workers) + ".bin")
+                downloaded = self.manager.download(path, target)
+                self.assertEqual(downloaded["download_workers"], 8)
+                self.assertEqual(target.read_bytes(), self.payload)
+
+    def test_explicit_upload_block_size_is_preserved_while_read_workers_stay_bounded(self):
+        self.install_locator_commits()
+        with patch("pan.VERIFY_RANGE_SIZE", 8):
+            result = self.manager.upload(self.source, "/explicit.bin", mode="chunked", workers=32, chunk_size=16)
+        self.assertEqual(result["upload_workers"], 32)
+        self.assertEqual(result["verification_workers"], 8)
+        self.assertEqual(self.store.load(result["task_id"])["chunk_size"], 16)
+        self.assertEqual(self.server.content["/explicit.bin"], self.payload)
+
+    def test_automatic_block_size_is_saved_and_preserved_when_resuming_with_one_worker(self):
+        cancelled = False
+        def cancel(event):
+            nonlocal cancelled
+            if event["phase"] == "chunk" and event["bytes"] and not cancelled:
+                cancelled = True
+                self.store.cancel(event["task_id"], self.manager.account)
+        self.manager.progress = cancel
+        with patch("parallel_io.PARALLEL_MIN_BYTES", 1), patch("parallel_io.LARGE_UPLOAD_MIN_BYTES", 64), \
+             patch("transfers.PARALLEL_UPLOAD_CHUNK_BYTES", 8), self.assertRaises(pan.PanError) as failure:
+            self.manager.upload(self.source, "/auto-resume.bin", mode="chunked")
+        task = self.store.load(failure.exception.details["task_id"])
+        self.assertEqual(task["chunk_size"], 8)
+        self.assertEqual(task["workers"], 64)
+        self.manager.progress = None
+        result = self.manager.resume(task["id"], workers=1)
+        self.assertEqual(result["upload_workers"], 1)
+        self.assertEqual(self.store.load(task["id"])["chunk_size"], 8)
+        self.assertEqual(self.server.content["/auto-resume.bin"], self.payload)
+        final = self.requests("chunked_upload")[-1]
+        self.assertEqual(final[2]["offset"], str(len(self.payload) - 1))
+        self.assertEqual(final[3], self.payload[-1:])
 
 
 class ParallelQueueTests(unittest.TestCase):
@@ -610,6 +667,45 @@ class KeepAliveTests(unittest.TestCase):
         self.assertEqual(created[0].host, "proxy.invalid:8080")
         self.assertEqual(created[0].tunnel, ("origin.invalid", {"Proxy-Authorization": "fixture-proxy-token"}))
         self.assertNotIn("Proxy-Authorization", created[0].headers)
+        pool.close()
+
+
+class TLSContextTests(unittest.TestCase):
+    def test_fresh_connections_share_a_context_that_requires_certificate_and_hostname_validation(self):
+        pool = transport.ConnectionPool()
+        handler = transport.KeepAliveHTTPSHandler(pool)
+        requests = [request.Request("https://origin.invalid/first", data=b"first"),
+                    request.Request("https://origin.invalid/second", data=b"second")]
+        with patch.object(pool, "open") as opened:
+            for item in requests:
+                handler.https_open(item)
+        contexts = [call.kwargs["context"] for call in opened.call_args_list]
+        self.assertIs(contexts[0], contexts[1])
+        self.assertEqual(contexts[0].verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(contexts[0].check_hostname)
+        pool.close()
+
+    def test_certificate_failure_closes_the_connection_without_replaying_the_request(self):
+        connections = []
+        class Connection:
+            def __init__(self, host, **kwargs):
+                self.closed, self.requests = False, 0
+                connections.append(self)
+            def request(self, *args, **kwargs):
+                self.requests += 1
+                raise ssl.SSLCertVerificationError("untrusted certificate")
+            def close(self):
+                self.closed = True
+        pool = transport.ConnectionPool()
+        handler = transport.KeepAliveHTTPSHandler(pool)
+        item = request.Request("https://origin.invalid/write", data=b"fixture")
+        item.timeout = 2
+        with patch("transport.http.client.HTTPSConnection", Connection), self.assertRaises(request.URLError):
+            handler.https_open(item)
+        self.assertEqual(len(connections), 1)
+        self.assertEqual(connections[0].requests, 1)
+        self.assertTrue(connections[0].closed)
+        self.assertEqual(pool.stats["idle_connections"], 0)
         pool.close()
 
 

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 from urllib import error, parse
@@ -807,6 +808,67 @@ class TransferTests(unittest.TestCase):
             result = pan.diagnose(args)
         self.assertTrue(result["network_reachable"])
         self.assertFalse(result["authenticated"])
+
+
+class JournalReplacementTests(unittest.TestCase):
+    def test_transient_windows_sharing_failure_preserves_old_state_and_retries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target, temporary = root / "task.json", root / "new.tmp"
+            target.write_text("old", encoding="utf-8")
+            temporary.write_text("new", encoding="utf-8")
+            replace, calls = os.replace, []
+            def transient(source, destination):
+                calls.append(destination.read_text(encoding="utf-8"))
+                if len(calls) == 1:
+                    exc = PermissionError(errno.EACCES, "reader holds checkpoint")
+                    exc.winerror = 5
+                    raise exc
+                return replace(source, destination)
+            with patch("transfers.os.replace", side_effect=transient), patch("transfers.time.sleep") as wait:
+                transfers.replace_journal(temporary, target)
+            self.assertEqual(calls, ["old", "old"])
+            self.assertEqual(target.read_text(encoding="utf-8"), "new")
+            wait.assert_called_once_with(.02)
+
+    def test_real_io_failure_never_retries_or_replaces_old_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target, temporary = root / "task.json", root / "new.tmp"
+            target.write_text("old", encoding="utf-8")
+            temporary.write_text("new", encoding="utf-8")
+            with patch("transfers.os.replace", side_effect=OSError(errno.ENOSPC, "full")) as replace, \
+                 patch("transfers.time.sleep") as wait, self.assertRaises(OSError):
+                transfers.replace_journal(temporary, target)
+            self.assertEqual(replace.call_count, 1)
+            wait.assert_not_called()
+            self.assertEqual(target.read_text(encoding="utf-8"), "old")
+
+    def test_persistent_sharing_failure_has_a_bounded_retry_budget(self):
+        exc = PermissionError(errno.EACCES, "checkpoint remains locked")
+        exc.winerror = 32
+        with patch("transfers.os.replace", side_effect=exc) as replace, \
+             patch("transfers.time.sleep") as wait, self.assertRaises(PermissionError):
+            transfers.replace_journal(Path("temporary"), Path("target"))
+        self.assertEqual(replace.call_count, 5)
+        self.assertEqual(wait.call_count, 4)
+
+    @unittest.skipUnless(os.name == "nt", "Windows file sharing")
+    def test_checkpoint_can_be_published_when_a_windows_reader_releases_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target, temporary = root / "task.json", root / "new.tmp"
+            target.write_text("old", encoding="utf-8")
+            temporary.write_text("new", encoding="utf-8")
+            reader = target.open("rb")
+            timer = threading.Timer(.05, reader.close)
+            timer.start()
+            try:
+                transfers.replace_journal(temporary, target)
+            finally:
+                timer.join()
+                reader.close()
+            self.assertEqual(target.read_text(encoding="utf-8"), "new")
 
 
 if __name__ == "__main__":

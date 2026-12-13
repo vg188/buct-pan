@@ -4,15 +4,31 @@ from collections import deque
 import threading
 
 DEFAULT_WORKERS = 4
-MAX_WORKERS = 8
+READ_WORKERS = 8
+MAX_WORKERS = 128
 PARALLEL_MIN_BYTES = 128 * 1024 * 1024
+PARALLEL_UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024
+MEDIUM_UPLOAD_MIN_BYTES = 512 * 1024 * 1024
+LARGE_UPLOAD_MIN_BYTES = 1024 * 1024 * 1024
+HUGE_UPLOAD_MIN_BYTES = 2 * 1024 * 1024 * 1024
+MANY_READ_MIN_BYTES = 256 * 1024 * 1024
 
 
-def select_workers(workers, size):
+def select_workers(workers, size, *, direction="read"):
     if workers is None:
-        return DEFAULT_WORKERS if size >= PARALLEL_MIN_BYTES else 1
+        if size < PARALLEL_MIN_BYTES:
+            return 1
+        if direction == "upload":
+            if size >= HUGE_UPLOAD_MIN_BYTES:
+                return 128
+            if size >= LARGE_UPLOAD_MIN_BYTES:
+                return 64
+            if size >= MEDIUM_UPLOAD_MIN_BYTES:
+                return 16
+            return DEFAULT_WORKERS
+        return READ_WORKERS if size >= MANY_READ_MIN_BYTES else DEFAULT_WORKERS
     if type(workers) is not int or not 1 <= workers <= MAX_WORKERS:
-        raise ValueError("并发数必须是 1 到 8 的整数。")
+        raise ValueError(f"并发数必须是 1 到 {MAX_WORKERS} 的整数。")
     return workers
 
 

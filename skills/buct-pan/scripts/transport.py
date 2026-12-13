@@ -5,6 +5,7 @@ Only fully consumed responses return a connection to this bounded idle pool.
 """
 import hashlib
 import http.client
+import ssl
 import threading
 import time
 from urllib import error, parse, request
@@ -162,7 +163,7 @@ class KeepAliveHTTPHandler(request.HTTPHandler):
 
 class KeepAliveHTTPSHandler(request.HTTPSHandler):
     def __init__(self, pool):
-        super().__init__()
+        super().__init__(context=ssl.create_default_context())
         self.pool = pool
 
     def https_open(self, req):

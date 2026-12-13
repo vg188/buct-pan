@@ -19,11 +19,23 @@ import time
 from urllib import parse
 
 import pan
-from parallel_io import byte_ranges, parallel_jobs, select_workers
+from parallel_io import PARALLEL_UPLOAD_CHUNK_BYTES, READ_WORKERS, byte_ranges, parallel_jobs, select_workers
 
 RANGE_BYTES = 32 * 1024 * 1024
 READ_RETRIES = 2
 TASK_SCHEMA = 1
+
+
+def replace_journal(temporary, target):
+    """Keep the old checkpoint while a Windows reader briefly holds the file."""
+    for attempt in range(5):
+        try:
+            os.replace(temporary, target)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 4:
+                raise
+            time.sleep(0.02 * 2 ** attempt)
 
 
 def account_key(client):
@@ -80,15 +92,16 @@ def walk_error(exc):
 
 
 def upload_options(mode, chunk_size, chunk_retries):
-    if mode not in {"auto", "multipart", "chunked"} or type(chunk_size) is not int or chunk_size <= 0:
+    if (mode not in {"auto", "multipart", "chunked"}
+            or (chunk_size is not None and (type(chunk_size) is not int or chunk_size <= 0))):
         raise pan.PanError("上传模式或分块大小不正确。")
     if type(chunk_retries) is not int or not 0 <= chunk_retries <= 10:
         raise pan.PanError("分块重试次数必须是 0 到 10 的整数。")
 
 
-def worker_options(workers, size=0):
+def worker_options(workers, size=0, *, direction="read"):
     try:
-        return select_workers(workers, size)
+        return select_workers(workers, size, direction=direction)
     except ValueError as exc:
         raise pan.PanError(str(exc)) from None
 
@@ -166,6 +179,8 @@ class TaskStore:
                 raise ValueError
             if "workers" in value:
                 select_workers(value["workers"], 0)
+            if "eof_confirmed" in value and type(value["eof_confirmed"]) is not bool:
+                raise ValueError
             if "uploaded_ranges" in value:
                 ranges, size = value["uploaded_ranges"], value.get("total_bytes")
                 if not isinstance(ranges, list) or type(size) is not int or size < 0:
@@ -197,10 +212,11 @@ class TaskStore:
                 os.fsync(stream.fileno())
             if os.name != "nt":
                 temporary.chmod(0o600)
-            os.replace(temporary, target)
-        except OSError:
+            replace_journal(temporary, target)
+        except OSError as exc:
             raise pan.PanError("本地传输记录无法写入；已停止后续网络写入。",
-                               code="transfer_state_write_failed", details={"task_id": task["id"], "saved_progress": False}) from None
+                               code="transfer_state_write_failed", details={"task_id": task["id"], "saved_progress": False,
+                               "errno": exc.errno, "winerror": getattr(exc, "winerror", None)}) from None
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -322,6 +338,8 @@ class ManagedPan(pan.Pan):
                 and (not query.get("upload_id") or result["id"] == query["upload_id"])
                 and type(result.get("offset")) is int and result["offset"] == query.get("offset", 0) + len(data)):
                 update = {"phase": "chunk", "upload_id": result["id"], "confirmed_offset": result["offset"]}
+                if len(data) and result["offset"] == self.task.get("total_bytes"):
+                    update["eof_confirmed"] = True
                 if "uploaded_ranges" in self.task:
                     ranges = self.task["uploaded_ranges"]
                     if len(data):
@@ -531,7 +549,7 @@ class TransferManager:
         for attempt in range(3):
             try:
                 state, _ = client._upload_chunk(None, 0, b"", 0)
-                self.checkpoint(task, upload_id=state["id"], confirmed_offset=0, uploaded_ranges=[], phase="chunk")
+                self.checkpoint(task, upload_id=state["id"], confirmed_offset=0, uploaded_ranges=[], eof_confirmed=False, phase="chunk")
                 return
             except pan.PanError as exc:
                 if attempt == 2 or not transient_read(exc):
@@ -542,7 +560,8 @@ class TransferManager:
         size = task["total_bytes"]
         prefix = task.get("confirmed_offset", 0)
         ranges = task.get("uploaded_ranges", [[0, prefix]] if prefix else [])
-        self.checkpoint(task, uploaded_ranges=ranges, confirmed_offset=prefix)
+        self.checkpoint(task, uploaded_ranges=ranges, confirmed_offset=prefix,
+                        eof_confirmed=bool(task.get("eof_confirmed")) if prefix == size else False)
         acknowledgements = SimpleQueue()
 
         def drain():
@@ -603,7 +622,7 @@ class TransferManager:
         expected = task["fingerprint"]
         if (after.st_size, after.st_mtime_ns) != (expected["bytes"], expected["mtime_ns"]):
             raise pan.PanError("上传期间源文件发生变化；未提交文件。", code="transfer_source_changed")
-        if size:
+        if size and not task.get("eof_confirmed"):
             with source.open("rb") as stream:
                 stream.seek(size - 1)
                 last = stream.read(1)
@@ -633,7 +652,7 @@ class TransferManager:
     def _chunked_upload(self, client, task, source, *, workers, chunk_size, chunk_retries, parents, overwrite):
         prefix = task.get("confirmed_offset", 0)
         later_ranges = any(end > prefix for _, end in task.get("uploaded_ranges", []))
-        if workers > 1 or later_ranges:
+        if workers > 1 or later_ranges or (task.get("upload_id") and prefix == task["total_bytes"] and not task.get("eof_confirmed")):
             try:
                 return self._parallel_chunks(client, task, source, workers=workers, chunk_size=chunk_size,
                                              chunk_retries=chunk_retries, parents=parents, overwrite=overwrite)
@@ -647,7 +666,7 @@ class TransferManager:
                                upload_id=task["upload_id"], offset=prefix)
         return {**result, "upload_workers": 1}
 
-    def upload(self, source, destination, *, overwrite=False, parents=True, mode="auto", chunk_size=pan.CHUNK_SIZE,
+    def upload(self, source, destination, *, overwrite=False, parents=True, mode="auto", chunk_size=None,
                chunk_retries=pan.CHUNK_RETRIES, workers=None):
         source = Path(source).expanduser().absolute()
         to_directory = destination.endswith("/")
@@ -675,8 +694,11 @@ class TransferManager:
                 if previous_fingerprint and not same_content(previous_fingerprint, current_fingerprint) and task["status"] != "completed":
                     raise pan.PanError("源文件已变化；不能把新内容接到原上传会话。", code="transfer_source_changed")
                 client = ManagedPan(self.client, self, task)
-                selected_workers = worker_options(workers if workers is not None else task.get("workers"), current_fingerprint["bytes"])
-                client.verification_workers = selected_workers
+                selected_workers = worker_options(workers if workers is not None else task.get("workers"),
+                                                  current_fingerprint["bytes"], direction="upload")
+                client.verification_workers = min(selected_workers, READ_WORKERS)
+                if chunk_size is None:
+                    chunk_size = task.get("chunk_size") or (PARALLEL_UPLOAD_CHUNK_BYTES if selected_workers >= 16 else pan.CHUNK_SIZE)
                 current = self._meta(client, destination)
                 if task["status"] == "completed":
                     if same_content(previous_fingerprint, current_fingerprint) and self._same_version(task.get("result"), current):
@@ -997,7 +1019,7 @@ class TransferManager:
         return result
 
     def upload_directory(self, source, destination, *, overwrite=False, parents=True, mode="auto",
-                         chunk_size=pan.CHUNK_SIZE, chunk_retries=pan.CHUNK_RETRIES, workers=None):
+                         chunk_size=None, chunk_retries=pan.CHUNK_RETRIES, workers=None):
         upload_options(mode, chunk_size, chunk_retries)
         worker_options(workers)
         source = Path(source).expanduser().absolute()
