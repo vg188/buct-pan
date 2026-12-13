@@ -9,7 +9,7 @@
 ```powershell
 python -B -m unittest discover -s tests -p 'test_*.py'
 git diff --check
-python -B scripts/build_release.py --tag v1.0.0
+python -B scripts/build_release.py --tag v1.0.2
 ```
 
 构建器使用明确文件清单，拒绝缺失资源、错误版本及指向包外或不存在文件的本地引用。输出为 dist/buct-pan.zip、SHA256SUMS.txt、release.json、release-notes.md 和预览站点。
@@ -34,7 +34,7 @@ python -B scripts/build_release.py --tag v1.0.0
 使用已验证官方资产同步到独立的 vg188/h5-release 仓库，仅提交 buct-pan/ 产品目录：
 
 ```powershell
-python -B scripts/sync_h5.py --h5-root 'E:\codex\h5-release' --release-dir 'dist\official-v1.0.0'
+python -B scripts/sync_h5.py --h5-root 'E:\codex\h5-release' --release-dir 'dist\official-v1.0.2'
 ```
 
 跟进该确切提交的 Cloudflare Pages 检查。生产环境再核对页面版本、导航、release.json、下载 ZIP、SHA-256 和静态资源；成功后报告版本、测试结果及实际下载来源。

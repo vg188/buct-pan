@@ -51,6 +51,13 @@ class AuthRequired(PanError):
     pass
 
 
+@dataclass(frozen=True)
+class ChunkSplit:
+    """A known byte range to schedule in the caller's existing worker pool."""
+    offset: int
+    size: int
+
+
 @dataclass
 class Session:
     token: str = field(repr=False)
@@ -814,7 +821,7 @@ class Pan:
                            details={"phase": "multipart", "path": path, "result_uncertain": True})
         return self._verify_upload(committed, path, before.st_size, body.digest.hexdigest())
 
-    def _upload_chunk(self, upload_id, offset, block, retries):
+    def _upload_chunk(self, upload_id, offset, block, retries, *, defer_split=False):
         """A known session writes at an absolute offset; replay only this exact byte range."""
         stats = {"requests": 0, "retries": 0, "subdivisions": 0, "confirmed_offset": offset}
 
@@ -841,17 +848,23 @@ class Pan:
                                    "chunk_attempt": attempt + 1, "chunk_retry_limit": retry_limit,
                                    "same_range_retry_safe": safe_retry,
                                    "chunk_retry_exhausted": safe_retry and attempt == retry_limit}
-                    # Keep subdividing closed subranges promptly; temporary timeouts and
-                    # server errors still get the configured identical-range retries.
-                    split_closed_subrange = subdivided and closed and len(payload) > 1
+                    # Managed workers return failed ranges to their shared pool. A reset
+                    # still gets one exact replay for an occasional lost acknowledgement.
+                    # Temporary timeouts and server errors retain their bounded retries.
+                    split_closed_subrange = closed and len(payload) > 1 and (
+                        subdivided or (defer_split and (
+                            details.get("network_error") == "RemoteDisconnected" or attempt > 0)))
                     if safe_retry and attempt < retry_limit and not split_closed_subrange:
                         stats["retries"] += 1
                         time.sleep(min(2 ** attempt, 5))
                         continue
                     # Both the web uploader and raw HTTP reproducibly reject some binary ranges.
-                    # Only split a known session's identical bytes after a connection closure.
-                    if safe_retry and retries and closed and len(payload) > 1:
+                    # Split only a known session's identical bytes after closure or size refusal.
+                    splittable = (safe_retry and closed) or (defer_split and exc.status == 413)
+                    if upload_id and retries and splittable and len(payload) > 1:
                         stats["subdivisions"] += 1
+                        if defer_split:
+                            return ChunkSplit(start, len(payload))
                         size = max(1, (len(payload) + 15) // 16)
                         for position in range(0, len(payload), size):
                             state = send(start + position, payload[position:position + size], retries, subdivided=True)
@@ -876,6 +889,8 @@ class Pan:
                            "chunk_adaptive_request_limit": CHUNK_ADAPTIVE_REQUESTS,
                            "chunk_subdivisions": stats["subdivisions"]}
             raise
+        if isinstance(state, ChunkSplit):
+            return state, stats["retries"]
         return {**state, "_chunk_subdivisions": stats["subdivisions"]}, stats["retries"]
 
     def upload(self, local, path, *, overwrite=False, parents=False, chunk_size=CHUNK_SIZE,

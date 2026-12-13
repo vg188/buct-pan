@@ -15,6 +15,7 @@ import re
 from queue import Empty, SimpleQueue
 import sys
 import tempfile
+import threading
 import time
 from urllib import parse
 
@@ -381,23 +382,47 @@ class ManagedPan(pan.Pan):
             self.request_count = None
 
 
+class ChunkRequestBudget:
+    """One request limit shared by an original range and every descendant."""
+
+    def __init__(self, offset, size):
+        self.offset, self.size, self.requests = offset, size, 0
+        self.lock = threading.Lock()
+
+    def consume(self):
+        with self.lock:
+            if self.requests >= pan.CHUNK_ADAPTIVE_REQUESTS:
+                raise pan.PanError("本块恢复达到请求上限；已保存最后确认进度。",
+                                   details={"failure_stage": "adaptive_limit",
+                                            "chunk_offset": self.offset, "chunk_bytes": self.size,
+                                            "chunk_adaptive_requests": self.requests,
+                                            "chunk_adaptive_request_limit": pan.CHUNK_ADAPTIVE_REQUESTS})
+            self.requests += 1
+
+
 class ChunkWorkerPan(ManagedPan):
     """Workers acknowledge ranges to one coordinator; they never mutate a journal."""
 
-    def __init__(self, prototype, manager, task, acknowledgements, check_stop):
+    def __init__(self, prototype, manager, task, acknowledgements, check_stop, budget):
         super().__init__(prototype, manager, task)
         self.acknowledgements, self.check_stop = acknowledgements, check_stop
+        self.budget = budget
+
+    def _upload_chunk(self, upload_id, offset, block, retries):
+        try:
+            return super(ManagedPan, self)._upload_chunk(upload_id, offset, block, retries, defer_split=True)
+        except pan.PanError as exc:
+            exc.details = {**(exc.details or {}), "chunk_adaptive_requests": self.budget.requests,
+                           "chunk_adaptive_request_limit": pan.CHUNK_ADAPTIVE_REQUESTS,
+                           "original_chunk_offset": self.budget.offset, "original_chunk_bytes": self.budget.size}
+            raise
 
     def api(self, method, route, params=(), data=None):
         self.check_stop()
         self.manager.check_cancel(self.task)
         if route != "/chunked_upload" or method != "POST":
             raise pan.PanError("并发上传工作线程只能发送已知会话的数据块。")
-        if self.request_count is not None:
-            if self.request_count >= pan.CHUNK_ADAPTIVE_REQUESTS:
-                raise pan.PanError("本块恢复达到请求上限；已保存最后确认进度。",
-                                   details={"failure_stage": "adaptive_limit"})
-            self.request_count += 1
+        self.budget.consume()
         query = dict(params)
         result = self.prototype.api(method, route, params, data)
         if (isinstance(result, dict) and result.get("id") == query.get("upload_id")
@@ -563,8 +588,10 @@ class TransferManager:
         self.checkpoint(task, uploaded_ranges=ranges, confirmed_offset=prefix,
                         eof_confirmed=bool(task.get("eof_confirmed")) if prefix == size else False)
         acknowledgements = SimpleQueue()
+        next_checkpoint = 0.0
 
         def drain():
+            nonlocal next_checkpoint
             received, expiry = [], None
             while True:
                 try:
@@ -583,36 +610,48 @@ class TransferManager:
                 if expiry is not None:
                     update["expires_at"] = expiry
                 self.checkpoint(task, **update)
+            next_checkpoint = time.monotonic() + 0.1
 
         def tick():
             self.check_cancel(task)
-            drain()
+            if time.monotonic() >= next_checkpoint:
+                drain()
 
         def gaps():
             position = 0
             for start, end in ranges:
-                yield from byte_ranges(position, start, chunk_size)
+                for left, count in byte_ranges(position, start, chunk_size):
+                    yield left, count, ChunkRequestBudget(left, count)
                 position = end
-            yield from byte_ranges(position, size, chunk_size)
+            for left, count in byte_ranges(position, size, chunk_size):
+                yield left, count, ChunkRequestBudget(left, count)
 
         def send(job, check_stop):
-            start, count = job
+            start, count, budget = job
             check_stop()
             with source.open("rb") as stream:
                 stream.seek(start)
                 block = stream.read(count)
             if len(block) != count:
                 raise pan.PanError("上传源文件在读取时发生变化；未提交文件。", code="transfer_source_changed")
-            worker = ChunkWorkerPan(self.client, self, task, acknowledgements, check_stop)
+            worker = ChunkWorkerPan(self.client, self, task, acknowledgements, check_stop, budget)
             return worker._upload_chunk(task["upload_id"], start, block, chunk_retries)
+
+        def expand(job, result):
+            state, _ = result
+            if isinstance(state, pan.ChunkSplit):
+                start, count, budget = job
+                if state.offset != start or state.size != count or count <= 1:
+                    raise pan.PanError("细分范围与原始任务不一致；未提交文件。")
+                for left, length in byte_ranges(start, start + count, max(1, (count + 15) // 16)):
+                    yield left, length, budget
 
         retries_used = subdivisions = 0
         try:
-            with closing(parallel_jobs(gaps(), workers, send, ordered=False, tick=tick)) as jobs:
+            with closing(parallel_jobs(gaps(), workers, send, ordered=False, tick=tick, expand=expand)) as jobs:
                 for _, (state, retried) in jobs:
                     retries_used += retried
-                    subdivisions += state.get("_chunk_subdivisions", 0)
-                    drain()
+                    subdivisions += 1 if isinstance(state, pan.ChunkSplit) else state.get("_chunk_subdivisions", 0)
         finally:
             # The iterator has stopped/drained every worker before this journal update.
             drain()

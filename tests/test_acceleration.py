@@ -159,6 +159,108 @@ class AccelerationTests(unittest.TestCase):
         self.assertFalse(self.requests("commit_chunked_upload"))
         self.assertLessEqual(len(self.requests("chunked_upload")), 1 + 3 * 3)
 
+    def test_last_failed_range_uses_idle_workers_within_the_original_pool(self):
+        self.payload = bytes(range(16))
+        self.source.write_bytes(self.payload)
+        self.server.max_chunk = 1
+        original, barrier, lock = self.server.open, threading.Barrier(3), threading.Lock()
+        active = peak = 0
+        def opened(req, **kwargs):
+            nonlocal active, peak
+            if not req.full_url.split("?", 1)[0].endswith("/chunked_upload") or not req.data:
+                return original(req, **kwargs)
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                if len(req.data) == 1 and int(query(req)["offset"]) < 3:
+                    barrier.wait(timeout=2)
+                return original(req, **kwargs)
+            finally:
+                with lock:
+                    active -= 1
+        self.server.open = opened
+        result = self.manager.upload(self.source, "/result.bin", mode="chunked", chunk_size=16, workers=3)
+        self.assertEqual(peak, 3)
+        self.assertEqual(result["chunk_subdivisions"], 1)
+        self.assertEqual(self.server.content["/result.bin"], self.payload)
+        self.assertEqual(len(self.requests("commit_chunked_upload")), 1)
+        chunks = self.requests("chunked_upload")
+        self.assertEqual((chunks[-1][2]["offset"], chunks[-1][3]), ("15", self.payload[-1:]))
+        for _, _, values, block, _ in chunks:
+            start = int(values.get("offset", 0))
+            self.assertEqual(block, self.payload[start:start + len(block)])
+
+    def test_all_scheduled_descendants_share_one_original_range_budget(self):
+        self.server.max_chunk = 1
+        with patch("pan.CHUNK_ADAPTIVE_REQUESTS", 8), self.assertRaises(pan.PanError) as failure:
+            self.manager.upload(self.source, "/result.bin", mode="chunked", chunk_size=64, workers=3)
+        data = [req for req in self.requests("chunked_upload") if req[3]]
+        self.assertEqual(len(data), 8)
+        self.assertEqual(failure.exception.details["failure_stage"], "adaptive_limit")
+        self.assertEqual(failure.exception.details["chunk_adaptive_requests"], 8)
+        self.assertEqual(failure.exception.details["original_chunk_bytes"], 64)
+        self.assertFalse(self.requests("commit_chunked_upload"))
+
+    def test_remote_disconnected_ranges_split_without_full_block_backoff(self):
+        original = self.server.open
+        def opened(req, **kwargs):
+            if req.full_url.split("?", 1)[0].endswith("/chunked_upload") and req.data and len(req.data) > 2:
+                raise pan.PanError("fixture closed range", details={"failure_stage": "request",
+                                                                   "network_error": "RemoteDisconnected"})
+            return original(req, **kwargs)
+        self.server.open = opened
+        result = self.upload()
+        self.assertEqual(result["chunk_retries_used"], 0)
+        self.assertEqual(result["chunk_subdivisions"], 8)
+        self.assertEqual(self.server.content["/result.bin"], self.payload)
+
+    def test_zero_retries_disables_scheduled_subdivision(self):
+        self.server.max_chunk = 2
+        with self.assertRaises(pan.PanError) as failure:
+            self.upload(chunk_retries=0)
+        self.assertEqual(failure.exception.status, 413)
+        self.assertTrue(all(len(req[3]) == 8 for req in self.requests("chunked_upload") if req[3]))
+        self.assertFalse(self.requests("commit_chunked_upload"))
+
+    def test_scheduled_subrange_refusal_stops_without_commit(self):
+        self.server.max_chunk = 2
+        original = self.server.open
+        def opened(req, **kwargs):
+            if req.full_url.split("?", 1)[0].endswith("/chunked_upload") and req.data == self.payload[:1]:
+                raise self.server.http_error(req, 403)
+            return original(req, **kwargs)
+        self.server.open = opened
+        with self.assertRaises(pan.PanError) as failure:
+            self.upload()
+        self.assertEqual(failure.exception.status, 403)
+        self.assertFalse(self.requests("commit_chunked_upload"))
+
+    def test_cancelled_subdivisions_save_ranges_and_resume_skips_them(self):
+        self.server.max_chunk = 2
+        cancelled = False
+        def progress(event):
+            nonlocal cancelled
+            if not cancelled and event["phase"] == "chunk" and event["bytes"]:
+                cancelled = True
+                self.store.cancel(event["task_id"], self.manager.account)
+        self.manager.progress = progress
+        with self.assertRaises(pan.PanError) as failure:
+            self.upload()
+        self.assertEqual(failure.exception.code, "transfer_cancelled")
+        task = self.task()
+        confirmed = task["uploaded_ranges"]
+        self.assertTrue(confirmed)
+        self.assertFalse(self.requests("commit_chunked_upload"))
+        self.server.requests.clear()
+        self.manager.progress = None
+        self.manager.resume(task["id"])
+        self.assertEqual(self.server.content["/result.bin"], self.payload)
+        self.assertEqual(len(self.requests("commit_chunked_upload")), 1)
+        for _, _, values, block, _ in self.requests("chunked_upload")[:-1]:
+            start = int(values["offset"])
+            self.assertFalse(any(start < right and start + len(block) > left for left, right in confirmed))
+
     def test_unsupported_parallel_offset_drains_workers_and_falls_back_to_sequential(self):
         original = self.server.open
         def opened(req, **kwargs):
@@ -445,7 +547,7 @@ class AccelerationTests(unittest.TestCase):
     def test_automatic_large_file_strategy_uses_parallel_upload_and_download(self):
         with patch("parallel_io.PARALLEL_MIN_BYTES", 1), patch("transfers.RANGE_BYTES", 8):
             result = self.manager.upload(self.source, "/automatic.bin", mode="chunked", chunk_size=8)
-            self.assertEqual(result["upload_workers"], 4)
+            self.assertEqual(result["upload_workers"], 16)
             result = self.manager.download("/automatic.bin", self.directory / "automatic.bin")
             self.assertEqual(result["download_workers"], 4)
 
@@ -454,7 +556,7 @@ class AccelerationTests(unittest.TestCase):
         self.client.transfers = lambda **kwargs: self.manager
         for workers, threshold, huge in ((16, 128, 256), (64, 64, 128), (128, 64, 64)):
             with self.subTest(workers=workers), patch("parallel_io.PARALLEL_MIN_BYTES", 1), \
-                 patch("parallel_io.MEDIUM_UPLOAD_MIN_BYTES", 32), patch("parallel_io.LARGE_UPLOAD_MIN_BYTES", threshold), \
+                 patch("parallel_io.MEDIUM_UPLOAD_MIN_BYTES", threshold), \
                  patch("parallel_io.HUGE_UPLOAD_MIN_BYTES", huge), \
                  patch("parallel_io.MANY_READ_MIN_BYTES", 32), patch("transfers.PARALLEL_UPLOAD_CHUNK_BYTES", 8), \
                  patch("transfers.RANGE_BYTES", 8), patch("pan.VERIFY_RANGE_SIZE", 8):
@@ -486,7 +588,7 @@ class AccelerationTests(unittest.TestCase):
                 cancelled = True
                 self.store.cancel(event["task_id"], self.manager.account)
         self.manager.progress = cancel
-        with patch("parallel_io.PARALLEL_MIN_BYTES", 1), patch("parallel_io.LARGE_UPLOAD_MIN_BYTES", 64), \
+        with patch("parallel_io.PARALLEL_MIN_BYTES", 1), patch("parallel_io.MEDIUM_UPLOAD_MIN_BYTES", 64), \
              patch("transfers.PARALLEL_UPLOAD_CHUNK_BYTES", 8), self.assertRaises(pan.PanError) as failure:
             self.manager.upload(self.source, "/auto-resume.bin", mode="chunked")
         task = self.store.load(failure.exception.details["task_id"])
@@ -503,6 +605,16 @@ class AccelerationTests(unittest.TestCase):
 
 
 class ParallelQueueTests(unittest.TestCase):
+    def test_automatic_worker_thresholds_preserve_explicit_settings(self):
+        mib = 1024 * 1024
+        for size, upload, read in ((0, 1, 1), (128 * mib - 1, 1, 1), (128 * mib, 16, 4),
+                                   (256 * mib - 1, 16, 4), (256 * mib, 64, 8),
+                                   (1024 * mib, 64, 8), (2048 * mib - 1, 64, 8), (2048 * mib, 128, 8)):
+            with self.subTest(size=size):
+                self.assertEqual(parallel_io.select_workers(None, size, direction="upload"), upload)
+                self.assertEqual(parallel_io.select_workers(None, size), read)
+                self.assertEqual(parallel_io.select_workers(3, size, direction="upload"), 3)
+
     def test_queue_does_not_eagerly_read_all_jobs_and_closes_unconsumed_results(self):
         created, files = [], []
         def jobs():
@@ -535,6 +647,20 @@ class ParallelQueueTests(unittest.TestCase):
                 for _, result in results:
                     with result:
                         result.read()
+        self.assertTrue(all(result.closed for result in files))
+
+    def test_expansion_failure_stops_workers_and_closes_file_results(self):
+        files = []
+        def execute(job, check_stop):
+            check_stop()
+            result = io.BytesIO(b"fixture")
+            files.append(result)
+            return result
+        def expand(job, result):
+            raise ValueError("fixture expansion failed")
+        with self.assertRaisesRegex(ValueError, "expansion failed"):
+            with closing(parallel_io.parallel_jobs(range(8), 3, execute, ordered=False, expand=expand)) as results:
+                list(results)
         self.assertTrue(all(result.closed for result in files))
 
 
